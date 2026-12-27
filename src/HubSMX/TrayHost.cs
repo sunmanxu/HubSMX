@@ -1,0 +1,258 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace HubSMX;
+
+public sealed class TrayHost : IDisposable
+{
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
+    private readonly NotifyIcon _icon;
+    private readonly ContextMenuStrip _menu;
+    private Icon _baseIcon;
+    private Icon _dynIcon;
+    private IntPtr _dynHandle = IntPtr.Zero;
+    private DateTime _lastHoverRaise = DateTime.MinValue;
+    private string _lastTip = "";
+
+    public event Action Hovered;
+    public event Action LeftClicked;
+    public event Action OpenRequested;
+    public event Action AllAutoRequested;
+    public event Action ExitRequested;
+
+    public TrayHost()
+    {
+        _icon = new NotifyIcon { Text = "HubSMX · 风扇 / 亮度 / 任务栏监控", Visible = false };
+        try
+        {
+            string exe = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(exe)) _baseIcon = Icon.ExtractAssociatedIcon(exe);
+        }
+        catch { }
+        _baseIcon ??= SystemIcons.Application;
+        _icon.Icon = _baseIcon;
+
+        _menu = new ContextMenuStrip();
+        _menu.Items.Add("打开 HubSMX 面板", null, (_, __) => OpenRequested?.Invoke());
+        _menu.Items.Add("全部恢复自动", null, (_, __) => AllAutoRequested?.Invoke());
+        _menu.Items.Add(new ToolStripSeparator());
+        _menu.Items.Add("退出", null, (_, __) => ExitRequested?.Invoke());
+        _icon.ContextMenuStrip = _menu;
+
+        _icon.MouseMove += (_, __) =>
+        {
+            var now = DateTime.UtcNow;
+            if ((now - _lastHoverRaise).TotalMilliseconds < 120) return;
+            _lastHoverRaise = now;
+            Hovered?.Invoke();
+        };
+        _icon.MouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left) LeftClicked?.Invoke();
+        };
+        _icon.Visible = true;
+    }
+
+    public void SetTooltip(string text)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            if (text.Length > 62) text = text.Substring(0, 62);
+            if (text == _lastTip) return;
+            _lastTip = text;
+            _icon.Text = text;
+        }
+        catch { }
+    }
+
+    /// <summary>把托盘图标画成当前 CPU 温度数字，按温度变色（蓝/橙/红）。temp 为 null 时还原原始图标。</summary>
+    public void SetTempIcon(double? temp, double warnAt = 70, double hotAt = 85)
+    {
+        try
+        {
+            if (!temp.HasValue)
+            {
+                if (_dynIcon != null) { _icon.Icon = _baseIcon; DisposeDyn(); }
+                return;
+            }
+            int v = (int)Math.Round(temp.Value);
+            if (_dynIcon != null && _lastTemp == v && _lastHotAt == hotAt && _lastWarnAt == warnAt) return;
+            _lastTemp = v; _lastHotAt = hotAt; _lastWarnAt = warnAt;
+
+            Color bg = v >= hotAt ? Color.FromArgb(214, 59, 59)
+                : v >= warnAt ? Color.FromArgb(196, 116, 28)
+                : Color.FromArgb(45, 111, 214);
+
+            using var bmp = new Bitmap(32, 32);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.Clear(Color.Transparent);
+                using var path = RoundedRect(new RectangleF(1, 1, 30, 30), 7);
+                using var brush = new SolidBrush(bg);
+                g.FillPath(brush, path);
+
+                string s = v.ToString();
+                float size = s.Length >= 3 ? 13 : s.Length == 2 ? 17 : 19;
+                using var font = new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Pixel);
+                var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                var rect = new RectangleF(0, -1, 32, 33);
+                using var tb = new SolidBrush(Color.White);
+                g.DrawString(s, font, tb, rect, sf);
+            }
+
+            IntPtr h = bmp.GetHicon();
+            var newIcon = Icon.FromHandle(h);
+            _icon.Icon = newIcon;
+            var old = _dynHandle;
+            _dynIcon = newIcon;
+            _dynHandle = h;
+            if (old != IntPtr.Zero) DestroyIcon(old);
+        }
+        catch
+        {
+            // 动态图标失败就用原图标
+        }
+    }
+
+    private int _lastTemp = int.MinValue;
+    private double _lastHotAt = -1, _lastWarnAt = -1;
+
+    private static GraphicsPath RoundedRect(RectangleF r, float radius)
+    {
+        var p = new GraphicsPath();
+        float d = radius * 2;
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    private void DisposeDyn()
+    {
+        _dynIcon = null;
+        if (_dynHandle != IntPtr.Zero)
+        {
+            DestroyIcon(_dynHandle);
+            _dynHandle = IntPtr.Zero;
+        }
+    }
+
+    public void Balloon(string title, string text)
+    {
+        try { _icon.ShowBalloonTip(4500, title, text, ToolTipIcon.Info); } catch { }
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            _icon.Visible = false;
+            _icon.Icon = null;
+            _icon.Dispose();
+            _menu.Dispose();
+            DisposeDyn();
+            _baseIcon?.Dispose();
+        }
+        catch { }
+    }
+}
+
+/// <summary>判断鼠标是否停在任务栏通知区域（托盘图标区）或溢出的隐藏图标面板里。</summary>
+public static class TrayArea
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out POINT pt);
+
+    private static bool In(IntPtr h, POINT pt)
+    {
+        if (h == IntPtr.Zero || !IsWindowVisible(h)) return false;
+        if (!GetWindowRect(h, out var r)) return false;
+        return pt.X >= r.Left && pt.X <= r.Right && pt.Y >= r.Top && pt.Y <= r.Bottom;
+    }
+
+    public static bool IsCursorOverTray()
+    {
+        try
+        {
+            if (!GetCursorPos(out var pt)) return false;
+            IntPtr tray = FindWindow("Shell_TrayWnd", null);
+            if (tray == IntPtr.Zero) return false;
+            // Win11 右下角托盘图标区/时钟区
+            IntPtr notify = FindWindowEx(tray, IntPtr.Zero, "TrayNotifyWnd", null);
+            if (In(notify, pt)) return true;
+            // “显示隐藏的图标”溢出面板打开时
+            IntPtr overflow = FindWindow("NotifyIconOverflowWindow", null);
+            if (In(overflow, pt)) return true;
+            return false;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>判断鼠标是否停在指定窗口（物理像素坐标）范围内。</summary>
+    public static bool IsCursorOverWindow(IntPtr hwnd)
+    {
+        try
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            if (!GetCursorPos(out var pt)) return false;
+            return In(hwnd, pt);
+        }
+        catch { return false; }
+    }
+}
+
+public static class TrayPromoter
+{
+    private const string KeyPath = @"Control Panel\NotifyIconSettings";
+
+    public static bool SetPromoted(string exePath, bool promoted)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(exePath)) return false;
+            using var root = Registry.CurrentUser.OpenSubKey(KeyPath, true);
+            if (root == null) return false;
+            bool found = false;
+            foreach (var sub in root.GetSubKeyNames())
+            {
+                using var k = root.OpenSubKey(sub, true);
+                if (k == null) continue;
+                if (k.GetValue("ExecutablePath") is string path && string.Equals(path, exePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    k.SetValue("IsPromoted", promoted ? 1 : 0, RegistryValueKind.DWord);
+                    found = true;
+                }
+            }
+            return found;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}

@@ -1,0 +1,14 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# 本地调试与临时产物
+_probe/
+_probe_timing/
+_ref/
+backups/
+/*.png
+/*.diag.txt
+settings.*.bak.json
