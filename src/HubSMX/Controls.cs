@@ -23,12 +23,15 @@ public static class UiPalette
     public static readonly SolidColorBrush Ok = Frozen("#3DDC97");
     public static readonly SolidColorBrush OkSoft = Frozen("#153A30");
     public static readonly SolidColorBrush Warn = Frozen("#FFB454");
+    public static readonly SolidColorBrush Purple = Frozen("#B48CFF");
     public static readonly SolidColorBrush Hot = Frozen("#FF5C5C");
     public static readonly SolidColorBrush HotSoft = Frozen("#40191B");
     public static readonly SolidColorBrush Track = Frozen("#1B2634");
     public static readonly SolidColorBrush ChipBg = Frozen("#18212E");
     public static readonly SolidColorBrush ChipHover = Frozen("#243247");
     public static readonly SolidColorBrush DimBg = Frozen("#1A212C");
+    public static readonly SolidColorBrush RunningBlueSoft = Frozen("#22354A");
+    public static readonly SolidColorBrush RunningBlue = Frozen("#86B0DA");
 
     public static SolidColorBrush Frozen(string hex)
     {
@@ -58,24 +61,100 @@ public static class UiPalette
     public static readonly Typeface NumTypeface = new(new FontFamily("Segoe UI, Microsoft YaHei UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
 }
 
+public static class RateFormat
+{
+    /// <summary>任务栏用的极简速率：B / K / M / G。</summary>
+    public static string Compact(double bps)
+    {
+        if (double.IsNaN(bps) || bps < 0) bps = 0;
+        if (bps < 1024) return $"{bps:0}B";
+        if (bps < 1048576) return $"{bps / 1024.0:0.#}K";
+        if (bps < 1073741824) return $"{bps / 1048576.0:0.#}M";
+        return $"{bps / 1073741824.0:0.#}G";
+    }
+
+    /// <summary>面板/说明用的速率带 /s。</summary>
+    public static string PerSec(double bps) => Compact(bps) + "/s";
+
+    public static string Axis(double bps) => Compact(bps);
+}
+
 public sealed class HistoryChart : FrameworkElement
 {
-    private double[] _cpu = Array.Empty<double>();
-    private double[] _gpu = Array.Empty<double>();
-    public double MinTemp { get; set; } = 20;
-    public double MaxTemp { get; set; } = 105;
+    private double[] _a = Array.Empty<double>();
+    private double[] _b = Array.Empty<double>();
+
+    /// <summary>true 时自动按数据最大值取整刻度；false 使用 MinY/MaxY。</summary>
+    public bool AutoScale { get; set; }
+    /// <summary>自动缩放时按此步长向上取整档位（0 表示使用默认 1/2/5 档位）。</summary>
+    public double AutoStep { get; set; }
+    public double MinY { get; set; } = 20;
+    public double MaxY { get; set; } = 105;
+    /// <summary>温度图固定 40/70/100 三档刻度；其它图按 0/中点/最大三档。</summary>
+    public bool TempTicks { get; set; }
+    public bool ShowB { get; set; } = true;
+    public string Unit { get; set; } = "℃";
+    public Func<double, string> TickFormatter { get; set; }
+    public Brush ColorA { get; set; } = UiPalette.Accent;
+    public Brush ColorB { get; set; } = UiPalette.Ok;
     public int Capacity { get; set; } = 400;
+    /// <summary>悬停提示里的两条曲线名称和数值格式化。</summary>
+    public string LabelA { get; set; } = "A";
+    public string LabelB { get; set; } = "B";
+    public string HoverProcessA { get; set; }
+    public string HoverProcessB { get; set; }
+    public Func<double, string> ValueFormatter { get; set; }
+    private double _hoverX = double.NaN;
 
     public HistoryChart()
     {
         ClipToBounds = true;
     }
 
-    public void Set(double[] cpu, double[] gpu)
+    public void Set(double[] a, double[] b)
     {
-        _cpu = cpu ?? Array.Empty<double>();
-        _gpu = gpu ?? Array.Empty<double>();
+        _a = a ?? Array.Empty<double>();
+        _b = b ?? Array.Empty<double>();
         InvalidateVisual();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        double x = e.GetPosition(this).X;
+        if (double.IsNaN(_hoverX) || Math.Abs(x - _hoverX) > 0.5)
+        {
+            _hoverX = x;
+            InvalidateVisual();
+        }
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeave(MouseEventArgs e)
+    {
+        if (!double.IsNaN(_hoverX))
+        {
+            _hoverX = double.NaN;
+            InvalidateVisual();
+        }
+        base.OnMouseLeave(e);
+    }
+
+    private static double NiceMax(double rawMax)
+    {
+        if (double.IsNaN(rawMax) || rawMax <= 0) return 1;
+        double exp = Math.Pow(10, Math.Floor(Math.Log10(rawMax)));
+        double f = rawMax / exp;
+        double nf = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10;
+        return nf * exp;
+    }
+
+    private static double NiceMaxRate(double rawMax)
+    {
+        if (double.IsNaN(rawMax) || rawMax <= 0) return 1024;
+        double exp = Math.Pow(1024, Math.Floor(Math.Log(rawMax) / Math.Log(1024)));
+        double f = rawMax / exp;
+        double nf = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : f <= 10 ? 10 : f <= 20 ? 20 : 50;
+        return nf * exp;
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -83,29 +162,78 @@ public sealed class HistoryChart : FrameworkElement
         double w = ActualWidth, h = ActualHeight;
         if (w <= 0 || h <= 0) return;
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        const double padL = 26, padR = 8, padT = 6, padB = 16;
+        double padL = 34, padR = 8, padT = 6, padB = 20;
         double pw = Math.Max(1, w - padL - padR);
         double ph = Math.Max(1, h - padT - padB);
-        double midX = padL + pw / 2;
+        dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
 
-        // 网格与刻度
         var gridPen = new Pen(UiPalette.Frozen("#1B2736"), 1);
         gridPen.Freeze();
         FormattedText Ft(string s, double size, Brush b) =>
             new(s, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, UiPalette.NumTypeface, size, b, dpi);
 
-        foreach (var tv in new double[] { 40, 70, 100 })
+        double min, max;
+        if (AutoScale)
         {
-            double y = padT + ph - ph * (tv - MinTemp) / (MaxTemp - MinTemp);
-            if (y < padT - 0.5 || y > padT + ph + 0.5) continue;
-            dc.DrawLine(gridPen, new Point(padL, y), new Point(padL + pw, y));
-            var ft = Ft($"{tv:0}°", 9, UiPalette.Dim);
-            dc.DrawText(ft, new Point(padL - 5 - ft.Width, y - ft.Height / 2));
+            min = 0;
+            double rawMax = 0;
+            foreach (var v in _a) if (v > rawMax) rawMax = v;
+            if (ShowB) foreach (var v in _b) if (v > rawMax) rawMax = v;
+            if (AutoStep > 0)
+                max = Math.Max(AutoStep, Math.Ceiling(rawMax / AutoStep) * AutoStep);
+            else
+                max = Unit == "B/s" ? NiceMaxRate(rawMax) : NiceMax(rawMax);
+        }
+        else
+        {
+            min = MinY;
+            max = MaxY;
+            if (max <= min) max = min + 1;
         }
 
-        var ftL = Ft("10 分钟前", 9, UiPalette.Dim);
+        // 网格与 Y 轴刻度
+        if (TempTicks)
+        {
+            foreach (var tv in new double[] { 40, 70, 100 })
+            {
+                double y = padT + ph - ph * (tv - min) / (max - min);
+                if (y < padT - 0.5 || y > padT + ph + 0.5) continue;
+                dc.DrawLine(gridPen, new Point(padL, y), new Point(padL + pw, y));
+                var ft = Ft($"{tv:0}℃", 9, UiPalette.Dim);
+                dc.DrawText(ft, new Point(padL - 5 - ft.Width, y - ft.Height / 2));
+            }
+        }
+        else
+        {
+            var ticks = new[] { min, (min + max) / 2, max };
+            foreach (var tv in ticks)
+            {
+                double y = padT + ph - ph * (tv - min) / (max - min);
+                dc.DrawLine(gridPen, new Point(padL, y), new Point(padL + pw, y));
+                string lbl = TickFormatter != null ? TickFormatter(tv) : $"{tv:0.#}{Unit}";
+                var ft = Ft(lbl, 9, UiPalette.Dim);
+                dc.DrawText(ft, new Point(padL - 5 - ft.Width, y - ft.Height / 2));
+            }
+        }
+
+        // 横轴：每分钟一个刻度（10 分钟前 → 现在）
+        var tickPen = new Pen(UiPalette.Frozen("#33455E"), 1);
+        tickPen.Freeze();
+        double axisY = padT + ph;
+        for (int m = 0; m <= 10; m++)
+        {
+            double tx = padL + pw * m / 10.0;
+            dc.DrawLine(tickPen, new Point(tx, axisY), new Point(tx, axisY + 3));
+        }
+        var ftL = Ft("10", 8.5, UiPalette.Dim);
         dc.DrawText(ftL, new Point(padL, h - ftL.Height - 1));
-        var ftR = Ft("现在", 9, UiPalette.Dim);
+        for (int m = 1; m < 10; m++)
+        {
+            double tx = padL + pw * m / 10.0;
+            var ftm = Ft($"{10 - m}", 8.5, UiPalette.Dim);
+            dc.DrawText(ftm, new Point(tx - ftm.Width / 2, h - ftm.Height - 1));
+        }
+        var ftR = Ft("现在", 8.5, UiPalette.Dim);
         dc.DrawText(ftR, new Point(padL + pw - ftR.Width, h - ftR.Height - 1));
 
         void DrawSeries(double[] vals, Brush stroke)
@@ -118,9 +246,9 @@ public sealed class HistoryChart : FrameworkElement
 
             Point Map(int i)
             {
-                double v = Math.Clamp(vals[start + i], MinTemp, MaxTemp);
+                double v = Math.Clamp(vals[start + i], min, max);
                 double x = xBase + i * stepX;
-                double y = padT + ph - ph * (v - MinTemp) / (MaxTemp - MinTemp);
+                double y = padT + ph - ph * (v - min) / (max - min);
                 return new Point(x, y);
             }
 
@@ -136,8 +264,70 @@ public sealed class HistoryChart : FrameworkElement
             dc.DrawGeometry(null, pen, geo);
         }
 
-        DrawSeries(_cpu, UiPalette.Accent);
-        DrawSeries(_gpu, UiPalette.Ok);
+        DrawSeries(_a, ColorA);
+        if (ShowB) DrawSeries(_b, ColorB);
+
+        // 鼠标悬停：显示对应时刻的读数
+        if (!double.IsNaN(_hoverX) && _hoverX >= padL && _hoverX <= padL + pw)
+        {
+            if (_a.Length > 0)
+            {
+                var vals = _a;
+                double stepX = pw / Math.Max(1, Capacity - 1);
+                int start = Math.Max(0, vals.Length - Capacity);
+                int n = vals.Length - start;
+                double xBase = padL + pw - (n - 1) * stepX;
+                if (_hoverX >= xBase - stepX / 2)
+                {
+                    int i = Math.Clamp((int)Math.Round((_hoverX - xBase) / stepX), 0, n - 1);
+                    int src = start + i;
+                    double hx = xBase + i * stepX;
+                    double va = Math.Clamp(_a[Math.Min(src, _a.Length - 1)], min, max);
+                    double ya = padT + ph - ph * (va - min) / (max - min);
+
+                    var hoverPen = new Pen(UiPalette.Sub, 1) { DashStyle = new DashStyle(new double[] { 3, 3 }, 0) };
+                    hoverPen.Freeze();
+                    dc.DrawLine(hoverPen, new Point(hx, padT), new Point(hx, padT + ph));
+                    dc.DrawEllipse(ColorA, null, new Point(hx, ya), 2.4, 2.4);
+                    double? vb = null, yb = null;
+                    if (ShowB && _b.Length > 0)
+                    {
+                        vb = Math.Clamp(_b[Math.Min(src, _b.Length - 1)], min, max);
+                        yb = padT + ph - ph * (vb.Value - min) / (max - min);
+                        dc.DrawEllipse(ColorB, null, new Point(hx, yb.Value), 2.4, 2.4);
+                    }
+
+                    double sec = (n - 1 - i) * 600.0 / Math.Max(1, Capacity - 1);
+                    string time = sec < 2 ? "现在" : sec < 60 ? $"{sec:0}秒前" : $"{(int)(sec / 60)}分{(int)(sec % 60):00}秒前";
+                    var fTime = Ft(time, 8.5, UiPalette.Sub);
+                    var fA = Ft($"{LabelA} {(ValueFormatter != null ? ValueFormatter(_a[Math.Min(src, _a.Length - 1)]) : $"{_a[Math.Min(src, _a.Length - 1)]:0.#}{Unit}")}", 9.5, ColorA);
+                    FormattedText fB = null;
+                    if (vb.HasValue)
+                        fB = Ft($"{LabelB} {(ValueFormatter != null ? ValueFormatter(vb.Value) : $"{vb.Value:0.#}{Unit}")}", 9.5, ColorB);
+                    var extras = new List<FormattedText>();
+                    if (!string.IsNullOrWhiteSpace(HoverProcessA)) extras.Add(Ft(HoverProcessA, 8.5, UiPalette.Sub));
+                    if (!string.IsNullOrWhiteSpace(HoverProcessB)) extras.Add(Ft(HoverProcessB, 8.5, UiPalette.Sub));
+                    double boxW = Math.Max(fTime.Width, Math.Max(fA.Width, fB != null ? fB.Width : 0)) + 14;
+                    foreach (var e in extras) boxW = Math.Max(boxW, e.Width + 14);
+                    double boxH = fTime.Height + fA.Height + (fB != null ? fB.Height : 0) + 11;
+                    foreach (var e in extras) boxH += e.Height + 1;
+                    double bx = hx + 8;
+                    if (bx + boxW > w - 3) bx = hx - 8 - boxW;
+                    bx = Math.Clamp(bx, 3, Math.Max(3, w - boxW - 3));
+                    double by = padT + 1;
+                    var bgBrush = new SolidColorBrush(Color.FromArgb(245, 15, 22, 32));
+                    bgBrush.Freeze();
+                    var borderPen = new Pen(UiPalette.Frozen("#33455E"), 1);
+                    borderPen.Freeze();
+                    dc.DrawRoundedRectangle(bgBrush, borderPen, new Rect(bx, by, boxW, boxH), 5, 5);
+                    double tx = bx + 7, ty = by + 4;
+                    dc.DrawText(fTime, new Point(tx, ty)); ty += fTime.Height + 1;
+                    dc.DrawText(fA, new Point(tx, ty)); ty += fA.Height + 1;
+                    if (fB != null) { dc.DrawText(fB, new Point(tx, ty)); ty += fB.Height + 1; }
+                    foreach (var e in extras) { dc.DrawText(e, new Point(tx, ty)); ty += e.Height + 1; }
+                }
+            }
+        }
     }
 }
 
@@ -216,6 +406,8 @@ public sealed class PwmSlider : FrameworkElement
     public bool Interactive { get; set; } = true;
     public event Action<double> ValueChanged;
     private bool _down;
+    /// <summary>鼠标左键按住拖动中（用于外部亮度回读时避让，别抢用户正在拖的滑块）。</summary>
+    public bool Dragging => _down;
 
     public PwmSlider()
     {
@@ -270,6 +462,12 @@ public sealed class PwmSlider : FrameworkElement
         ReleaseMouseCapture();
         UpdateFromX(e.GetPosition(this).X);
         e.Handled = true;
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        _down = false;
+        base.OnLostMouseCapture(e);
     }
 
     private void UpdateFromX(double x)

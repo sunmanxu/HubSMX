@@ -22,6 +22,7 @@ public sealed class CurveGraph : FrameworkElement
     private int _selected = -1;
     private Point _downPos;
     private double _downT, _downP;
+    private List<double> _dragStartP = new();
 
     public const double TMin = 30, TMax = 95, PMin = 0, PMax = 100;
     public const int MaxPoints = 12;
@@ -105,10 +106,38 @@ public sealed class CurveGraph : FrameworkElement
         if (p.HasValue) np = Math.Clamp(Math.Round(p.Value), PMin, PMax);
         if (Math.Abs(nt - Points[i].T) < 0.01 && Math.Abs(np - Points[i].P) < 0.01) return false;
         Points[i].T = nt;
-        Points[i].P = np;
+        if (p.HasValue) PropagateP(i, np, null);
         InvalidateVisual();
         PointsChanged?.Invoke();
         return true;
+    }
+
+    /// <summary>
+    /// 设置第 index 点占空比并联动前后点：更早的点最高只能到 value，更晚的点最低只能到 value（齐平）。
+    /// baseP 不为空时以拖动开始前的快照为基准，拖动过程中往回拖可以恢复相邻点。
+    /// </summary>
+    private void PropagateP(int index, double value, IReadOnlyList<double> baseP)
+    {
+        for (int j = 0; j < Points.Count; j++)
+        {
+            double orig = baseP != null && j < baseP.Count ? baseP[j] : Points[j].P;
+            if (j == index) Points[j].P = value;
+            else if (j < index) Points[j].P = Math.Min(orig, value);
+            else Points[j].P = Math.Max(orig, value);
+        }
+    }
+
+    private bool PropagatePAndCheckChanged(int index, double value, IReadOnlyList<double> baseP)
+    {
+        bool changed = false;
+        for (int j = 0; j < Points.Count; j++)
+        {
+            double orig = baseP != null && j < baseP.Count ? baseP[j] : Points[j].P;
+            double np = j == index ? value : (j < index ? Math.Min(orig, value) : Math.Max(orig, value));
+            if (Math.Abs(Points[j].P - np) >= 0.01) changed = true;
+            Points[j].P = np;
+        }
+        return changed;
     }
 
     public bool RemoveSelected()
@@ -146,7 +175,7 @@ public sealed class CurveGraph : FrameworkElement
         {
             var x = Map(t, 0).X;
             dc.DrawLine(gridPen, new Point(x, r.Top), new Point(x, r.Bottom));
-            var ft = Ft($"{t:0}°", 10, labelBrush);
+            var ft = Ft($"{t:0}℃", 10, labelBrush);
             dc.DrawText(ft, new Point(x - ft.Width / 2, r.Bottom + 5));
         }
         foreach (var p in new double[] { 0, 25, 50, 75, 100 })
@@ -214,7 +243,7 @@ public sealed class CurveGraph : FrameworkElement
         {
             var pt = Points[_selected];
             var pp = Map(pt.T, pt.P);
-            string label = $"{pt.T:0}°C · {pt.P:0}%";
+            string label = $"{pt.T:0}℃ · {pt.P:0}%";
             var ft = Ft(label, 10, Brushes.White, FontWeights.SemiBold);
             double bw = ft.Width + 12, bh = ft.Height + 6;
             double bx = pp.X - bw / 2;
@@ -244,14 +273,16 @@ public sealed class CurveGraph : FrameworkElement
         if (!r.Contains(pos) || Points.Count >= MaxPoints) return;
         var (tt, pp) = Invert(pos);
         double nt = Math.Clamp(Math.Round(tt), TMin, TMax);
-        double np = Math.Clamp(Math.Round(pp), PMin, PMax);
-        // 与相邻点至少间隔 1°C
+        // 与相邻点至少间隔 1℃
         for (int i = 0; i < Points.Count; i++)
             if (Math.Abs(Points[i].T - nt) < 1.0) return;
 
         int ins = 0;
         while (ins < Points.Count && Points[ins].T < nt) ins++;
+        double np = Math.Clamp(Math.Round(pp), PMin, PMax);
         Points.Insert(ins, new CurvePoint(nt, np));
+        // 新点也会联动前后点，保证曲线不下降（最多齐平）
+        PropagateP(ins, np, null);
         _selected = ins;
         InvalidateVisual();
         SelectionChanged?.Invoke();
@@ -266,6 +297,7 @@ public sealed class CurveGraph : FrameworkElement
         _downPos = pos;
         _downT = Points[index].T;
         _downP = Points[index].P;
+        _dragStartP = Points.Select(p => p.P).ToList();
         CaptureMouse();
         InvalidateVisual();
     }
@@ -295,7 +327,6 @@ public sealed class CurveGraph : FrameworkElement
         double lo = _drag > 0 ? Points[_drag - 1].T + 1 : TMin;
         double hi = _drag < Points.Count - 1 ? Points[_drag + 1].T - 1 : TMax;
         if (lo > hi) lo = hi = Math.Clamp(lo, TMin, TMax);
-
         double nt, np;
         if (lockAxis)
         {
@@ -327,10 +358,12 @@ public sealed class CurveGraph : FrameworkElement
                 np = Math.Clamp(Math.Round(p), PMin, PMax);
             }
         }
+        np = Math.Clamp(np, PMin, PMax);
 
-        if (Math.Abs(nt - Points[_drag].T) < 0.01 && Math.Abs(np - Points[_drag].P) < 0.01) return;
+        bool changed = Math.Abs(nt - Points[_drag].T) >= 0.01;
+        if (PropagatePAndCheckChanged(_drag, np, _dragStartP)) changed = true;
         Points[_drag].T = nt;
-        Points[_drag].P = np;
+        if (!changed) return;
         InvalidateVisual();
         PointsChanged?.Invoke();
     }

@@ -52,8 +52,8 @@ public sealed class SmxApp : IDisposable
             try
             {
                 _tray.SetTempIcon(s.CpuTemp, 70, 85);
-                string cpu = s.CpuTemp.HasValue ? $"{s.CpuTemp.Value:0}°C" : "--";
-                string gpu = s.GpuTemp.HasValue ? $"{s.GpuTemp.Value:0}°C" : "--";
+                string cpu = s.CpuTemp.HasValue ? $"{s.CpuTemp.Value:0}℃" : "--";
+                string gpu = s.GpuTemp.HasValue ? $"{s.GpuTemp.Value:0}℃" : "--";
                 // 提示文字只用变化很慢的温度 + 模式标识（不再塞每 1.5 秒都变的 RPM），避免托盘提示被反复刷新
                 string mode = s.BoostActive ? " · 全速加速" : s.SceneActive ? " · 性能模式" : "";
                 _tray.SetTooltip($"CPU {cpu} · GPU {gpu}{mode}");
@@ -95,8 +95,10 @@ public sealed class SmxApp : IDisposable
                         using var doc = JsonDocument.Parse(json);
                         string preset = doc.RootElement.TryGetProperty("preset", out var p) ? p.GetString() : null;
                         int boost = doc.RootElement.TryGetProperty("boost", out var b) && b.TryGetInt32(out int bv) ? bv : -1;
+                        bool exitReq = doc.RootElement.TryGetProperty("exit", out var ex) && ex.ValueKind == JsonValueKind.True;
                         Application.Current.Dispatcher.BeginInvoke(new Action(() =>
                         {
+                            if (exitReq) { Exit(); return; }
                             if (!string.IsNullOrEmpty(preset)) _win.ApplyExternalPreset(preset);
                             if (boost >= 0)
                             {
@@ -139,6 +141,12 @@ public sealed class SmxApp : IDisposable
             Application.Current.Dispatcher.BeginInvoke(new Action(() => _win.ShowFlyout(true)), DispatcherPriority.ApplicationIdle);
         }
 
+        // 每次启动/重新打开软件时自动检查一次更新；发现新版本才弹窗，失败或已是最新则静默
+        if (string.IsNullOrEmpty(shotPath))
+        {
+            _ = StartAutoUpdateCheckAsync();
+        }
+
         if (!string.IsNullOrEmpty(shotPath))
         {
             Application.Current.Dispatcher.BeginInvoke(new Action(() =>
@@ -173,6 +181,24 @@ public sealed class SmxApp : IDisposable
                 t2.Start();
             }), DispatcherPriority.ApplicationIdle);
         }
+    }
+
+    private async System.Threading.Tasks.Task StartAutoUpdateCheckAsync()
+    {
+        try
+        {
+            await System.Threading.Tasks.Task.Delay(2500).ConfigureAwait(false);
+            if (_exiting) return;
+            var r = await UpdateService.CheckAsync().ConfigureAwait(false);
+            if (_exiting || r == null || !r.UpdateAvailable) return;
+            var app = Application.Current;
+            if (app == null) return;
+            _ = app.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try { if (!_exiting) UpdateDialog.ShowUpdate(r); } catch { }
+            }));
+        }
+        catch { }
     }
 
     private void AttachStrip(bool forceOff)
@@ -239,6 +265,25 @@ public static class CliUtil
         catch (Exception ex)
         {
             Console.Out.WriteLine("读取状态失败：" + ex.Message);
+            return 1;
+        }
+    }
+
+    public static int SendExit()
+    {
+        EnsureConsole();
+        try
+        {
+            using var ev = EventWaitHandle.OpenExisting("Local\\HubSMX.Cmd");
+            var obj = new System.Collections.Generic.Dictionary<string, object> { ["exit"] = true };
+            File.WriteAllText(SettingsStore.CmdPath, JsonSerializer.Serialize(obj));
+            ev.Set();
+            Console.Out.WriteLine("已发送退出指令");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Out.WriteLine("HubSMX 未运行或发送失败：" + ex.Message);
             return 1;
         }
     }

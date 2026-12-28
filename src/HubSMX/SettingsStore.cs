@@ -54,6 +54,13 @@ public static class SettingsStore
                 if (cfg != null)
                 {
                     cfg.Channels ??= new();
+                    cfg.HiddenChannels ??= new();
+                    cfg.TaskbarItems ??= new();
+                    foreach (var cc in cfg.Channels.Values)
+                    {
+                        if (cc?.Points != null && cc.Points.Count >= 2)
+                            cc.Points = CurveMath.Normalize(cc.Points);
+                    }
                     return cfg;
                 }
             }

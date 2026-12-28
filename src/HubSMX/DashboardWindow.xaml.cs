@@ -1,0 +1,278 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace HubSMX;
+
+/// <summary>
+/// 全屏悬浮数据看板：无边框、置顶、不抢焦点、可拖动，透明度独立设置。
+/// 同时接入 PresentMon 的 FPS / 1% Low，游戏（无边框全屏或窗口化）中可实时查看。
+/// </summary>
+public partial class DashboardWindow : Window
+{
+    private readonly FanService _svc;
+    private readonly FpsService _fps;
+    private readonly AppConfig _cfg;
+    private readonly Action _save;
+    private readonly Action _disable;
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(300) };
+    private bool _shown;
+
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    private Rect GetPrimaryWorkAreaDip()
+    {
+        try
+        {
+            IntPtr mon = MonitorFromWindow(IntPtr.Zero, 1);
+            if (mon != IntPtr.Zero)
+            {
+                var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+                if (GetMonitorInfo(mon, ref mi) &&
+                    mi.rcWork.Right > mi.rcWork.Left && mi.rcWork.Bottom > mi.rcWork.Top)
+                {
+                    IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                    uint dpi = hwnd != IntPtr.Zero ? GetDpiForWindow(hwnd) : 96;
+                    if (dpi < 96) dpi = 96;
+                    double scale = dpi / 96.0;
+                    return new Rect(
+                        mi.rcWork.Left / scale, mi.rcWork.Top / scale,
+                        (mi.rcWork.Right - mi.rcWork.Left) / scale,
+                        (mi.rcWork.Bottom - mi.rcWork.Top) / scale);
+                }
+            }
+        }
+        catch { }
+        return SystemParameters.WorkArea;
+    }
+
+    private void OnDisplaySettingsChanged(object sender, EventArgs e)
+    {
+        try
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try { if (_shown) PositionFromConfig(); } catch { }
+            }), DispatcherPriority.Loaded);
+        }
+        catch { }
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        try
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try { if (_shown) PositionFromConfig(); } catch { }
+            }), DispatcherPriority.Loaded);
+        }
+        catch { }
+    }
+
+    public DashboardWindow(FanService svc, FpsService fps, AppConfig cfg, Action save, Action disable)
+    {
+        _svc = svc;
+        _fps = fps;
+        _cfg = cfg;
+        _save = save;
+        _disable = disable;
+        InitializeComponent();
+
+        SourceInitialized += (_, __) =>
+        {
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
+                ex |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                SetWindowLong(hwnd, GWL_EXSTYLE, ex);
+            }
+            catch { }
+        };
+
+        _timer.Tick += (_, __) => UpdateData();
+        try { SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged; } catch { }
+        Closed += (_, __) => { try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { } };
+    }
+
+    public void SetOpacity(double value)
+    {
+        try { Opacity = Math.Clamp(value, 0.2, 1.0); } catch { }
+    }
+
+    public void ShowDashboard()
+    {
+        if (!_shown)
+        {
+            _shown = true;
+            SetOpacity(_cfg.DashboardOpacity);
+            // 先按内容测量宽度，再决定默认位置
+            Show();
+            UpdateLayout();
+            PositionFromConfig();
+            _timer.Start();
+            UpdateData();
+        }
+        else
+        {
+            if (!IsVisible) Show();
+            SetOpacity(_cfg.DashboardOpacity);
+            _timer.Start();
+            UpdateData();
+        }
+    }
+
+    public void HideDashboard()
+    {
+        _shown = false;
+        try { _timer.Stop(); } catch { }
+        try { if (IsVisible) Hide(); } catch { }
+    }
+
+    public void CloseForExit()
+    {
+        _shown = false;
+        try { _timer.Stop(); } catch { }
+        try { Close(); } catch { }
+    }
+
+    private void PositionFromConfig()
+    {
+        try
+        {
+            var wa = GetPrimaryWorkAreaDip();
+            double w = ActualWidth > 0 ? ActualWidth : 760;
+            double h = ActualHeight > 0 ? ActualHeight : 34;
+            double left = _cfg.DashboardLeft;
+            double top = _cfg.DashboardTop;
+            bool valid = left >= wa.Left - w + 60 &&
+                         left <= wa.Right - 60 &&
+                         top >= wa.Top - 10 &&
+                         top <= wa.Bottom - 20;
+            if (!valid)
+            {
+                left = wa.Left + Math.Max(0, (wa.Width - w) / 2);
+                top = wa.Top + 10;
+            }
+            Left = left;
+            Top = top;
+        }
+        catch { }
+    }
+
+    private void Root_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left) return;
+        try
+        {
+            DragMove();
+        }
+        catch { }
+        try
+        {
+            _cfg.DashboardLeft = Math.Round(Left);
+            _cfg.DashboardTop = Math.Round(Top);
+            _save();
+        }
+        catch { }
+        e.Handled = true;
+    }
+
+    private void MenuClose_Click(object sender, RoutedEventArgs e)
+    {
+        try { _disable(); } catch { }
+    }
+
+    private static string T(double? v) => v.HasValue ? $"{v.Value:0}℃" : "--℃";
+    private static string W(double? v) => v.HasValue ? $"{v.Value:0}W" : "--W";
+
+    public void UpdateData()
+    {
+        if (!_shown) return;
+        try
+        {
+            var s = _svc.Latest;
+            if (s != null && s.Ready)
+            {
+                TxtCpu.Text = s.CpuTemp.HasValue || s.CpuPower.HasValue
+                    ? $"{T(s.CpuTemp)}  {W(s.CpuPower)}  {(s.CpuClockMhz.HasValue ? $"{s.CpuClockMhz.Value / 1000.0:0.##}GHz" : "--GHz")}"
+                    : "--℃  --W  --GHz";
+                TxtGpu.Text = $"{T(s.GpuTemp)}  {W(s.GpuPower)}";
+
+                if (s.MemUsedGB.HasValue && s.MemTotalGB.HasValue && s.MemTotalGB.Value > 0)
+                {
+                    double pct = Math.Clamp(s.MemUsedGB.Value / s.MemTotalGB.Value * 100, 0, 100);
+                    TxtMem.Text = $"{s.MemUsedGB.Value:0.0}/{s.MemTotalGB.Value:0.0}G {pct:0}%";
+                }
+                else TxtMem.Text = "--";
+
+                if (s.GpuVramUsedMb.HasValue && s.GpuVramTotalMb.HasValue && s.GpuVramTotalMb.Value > 0)
+                    TxtVram.Text = $"{s.GpuVramUsedMb.Value / 1024.0:0.0}/{s.GpuVramTotalMb.Value / 1024.0:0.0}G";
+                else TxtVram.Text = "--";
+
+                TxtDisk.Text = $"读 {RateFormat.Compact(s.DiskReadBps ?? 0)} 写 {RateFormat.Compact(s.DiskWriteBps ?? 0)}";
+                TxtNet.Text = $"↑ {RateFormat.Compact(s.NetUpBps ?? 0)}  ↓ {RateFormat.Compact(s.NetDownBps ?? 0)}";
+            }
+            else
+            {
+                TxtCpu.Text = "--℃  --W  --GHz";
+                TxtGpu.Text = "--℃  --W";
+                TxtMem.Text = "--";
+                TxtVram.Text = "--";
+                TxtDisk.Text = "读 -- 写 --";
+                TxtNet.Text = "↑ --  ↓ --";
+            }
+
+            var f = _fps.Current;
+            if (f.Fps.HasValue)
+            {
+                TxtFps.Text = $"FPS {f.Fps.Value:0}";
+                TxtLow.Text = f.Low1.HasValue ? $"· 1% LOW {f.Low1.Value:0}" : "· 1% LOW --";
+                TxtFps.ToolTip = string.IsNullOrEmpty(f.Process) ? "实时帧率" : "当前帧率来源：" + f.Process;
+            }
+            else
+            {
+                TxtFps.Text = "FPS --";
+                TxtLow.Text = "· 1% LOW --";
+                TxtFps.ToolTip = string.IsNullOrEmpty(f.Status) ? "未检测到游戏帧" : f.Status;
+            }
+        }
+        catch { }
+    }
+}

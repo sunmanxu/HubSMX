@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 using LibreHardwareMonitor.Hardware;
@@ -48,22 +49,53 @@ public sealed class SensorSnapshot
     public double? CpuCoreMax;
     public double? CpuLoad;
     public double? CpuPower;
+    public double? CpuClockMhz;
+    public double? CpuVoltage;
+    public double? CpuSocketTemp;
     public double? GpuTemp;
     public double? GpuHotspot;
     public double? GpuLoad;
     public double? GpuPower;
+    public double? GpuVoltage;
+    public double? GpuClockMhz;
+    public double? GpuMemClockMhz;
+    public double? GpuVramUsedMb;
+    public double? GpuVramTotalMb;
+    public double? GpuVramPct;
     public double? MbCpuTemp;
     public double? MbSystemTemp;
     public double? VrmTemp;
     public double? PchTemp;
     public double? MemTemp;
     public double? MemUsedPct;
+    public double? MemUsedGB;
+    public double? MemTotalGB;
+    public double? MemCommitUsedGB;
+    public double? MemCommitLimitGB;
+    public double? DiskReadBps;
+    public double? DiskWriteBps;
+    public double? DiskMaxTemp;
+    public double? NetUpBps;
+    public double? NetDownBps;
+    // 当前资源占用最高的进程（按进程名聚合）
+    public string TopCpuProcess;
+    public string TopMemProcess;
+    public string TopDiskReadProcess;
+    public string TopDiskWriteProcess;
 
     public double[] CpuTempHistory;
     public double[] GpuTempHistory;
     /// <summary>约 10 分钟的长走势，用于主面板历史图。</summary>
     public double[] CpuTrend;
     public double[] GpuTrend;
+    public double[] CpuPowerTrend;
+    public double[] GpuPowerTrend;
+    public double[] NetUpTrend;
+    public double[] NetDownTrend;
+    public double[] DiskReadTrend;
+    public double[] DiskWriteTrend;
+    public double[] MemTrend;
+    public double[] CpuLoadTrend;
 
     public List<ChannelView> Channels = new();
     public Dictionary<string, double?> TempsByKey = new();
@@ -89,11 +121,15 @@ public sealed class FanService : IDisposable
         public string HardwareName;
         public ISensor ControlSensor;
         public IControl Control;
+        public AdlxGpuFan Adlx;
         public ISensor FanSensor;
         public double MinPwm;
         public double MaxPwm;
-        public bool HasControl => Control != null;
+        public bool HasControl => Control != null || Adlx != null;
         public bool EverHadRpm;
+        public bool Touched;              // 本进程是否真的向该通道写过软件占空比
+        public int StallPolls;            // 软件控制下连续读到风扇停转的次数
+        public DateTime LastSafetyFallback = DateTime.MinValue;
 
         public double? Rpm;
         public double? Pwm;
@@ -112,21 +148,202 @@ public sealed class FanService : IDisposable
 
     private const int TrendMax = 400;
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MEMORYSTATUSEX
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessIoCounters(IntPtr hProcess, out IO_COUNTERS io);
+
+    private sealed class ProcSample
+    {
+        public long CpuTicks;
+        public ulong Read;
+        public ulong Write;
+    }
+
+    private readonly Dictionary<int, ProcSample> _prevProc = new();
+    private DateTime _procSampleAt = DateTime.MinValue;
+    private string _topCpuProcess;
+    private string _topMemProcess;
+    private string _topDiskReadProcess;
+    private string _topDiskWriteProcess;
+    private static readonly JsonSerializerOptions StatusJsonOptions = new() { WriteIndented = true };
+
+    private static bool TryReadWindowsMemory(out double physUsedGB, out double physTotalGB,
+        out double commitUsedGB, out double commitLimitGB)
+    {
+        physUsedGB = physTotalGB = commitUsedGB = commitLimitGB = 0;
+        try
+        {
+            var ms = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+            if (!GlobalMemoryStatusEx(ref ms)) return false;
+            const double gib = 1024.0 * 1024.0 * 1024.0;
+            if (ms.ullTotalPhys > 0)
+            {
+                physTotalGB = ms.ullTotalPhys / gib;
+                physUsedGB = (ms.ullTotalPhys - Math.Min(ms.ullAvailPhys, ms.ullTotalPhys)) / gib;
+            }
+            if (ms.ullTotalPageFile > 0)
+            {
+                commitLimitGB = ms.ullTotalPageFile / gib;
+                commitUsedGB = (ms.ullTotalPageFile - Math.Min(ms.ullAvailPageFile, ms.ullTotalPageFile)) / gib;
+            }
+            return physTotalGB > 0 || commitLimitGB > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>采样各进程 CPU / 内存 / 磁盘读写增量，汇总同名进程并取最高者。</summary>
+    private void SampleTopProcesses(SensorSnapshot snap, DateTime now)
+    {
+        try
+        {
+            double dt = _procSampleAt == DateTime.MinValue ? 0 : (now - _procSampleAt).TotalSeconds;
+            var cpu = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var mem = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var read = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var write = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var next = new Dictionary<int, ProcSample>();
+
+            foreach (var p in Process.GetProcesses())
+            {
+                try
+                {
+                    if (p.Id == 0) continue; // System Idle Process
+                    string name = p.ProcessName;
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+
+                    long cpuTicks = 0;
+                    try { cpuTicks = p.TotalProcessorTime.Ticks; } catch { }
+                    long memBytes = 0;
+                    try { memBytes = p.PrivateMemorySize64; } catch { }
+                    ulong readBytes = 0, writeBytes = 0;
+                    try
+                    {
+                        if (GetProcessIoCounters(p.Handle, out var io))
+                        {
+                            readBytes = io.ReadTransferCount;
+                            writeBytes = io.WriteTransferCount;
+                        }
+                    }
+                    catch { }
+
+                    if (memBytes > 0)
+                    {
+                        mem.TryGetValue(name, out double mv);
+                        mem[name] = mv + memBytes;
+                    }
+
+                    if (dt > 0 && _prevProc.TryGetValue(p.Id, out var prev))
+                    {
+                        double dCpu = Math.Max(0, (cpuTicks - prev.CpuTicks) / 10000000.0);
+                        if (dCpu > 0.0001)
+                        {
+                            cpu.TryGetValue(name, out double cv);
+                            cpu[name] = cv + dCpu;
+                        }
+                        if (readBytes > prev.Read)
+                        {
+                            double rBps = (readBytes - prev.Read) / dt;
+                            read.TryGetValue(name, out double rv);
+                            read[name] = rv + rBps;
+                        }
+                        if (writeBytes > prev.Write)
+                        {
+                            double wBps = (writeBytes - prev.Write) / dt;
+                            write.TryGetValue(name, out double wv);
+                            write[name] = wv + wBps;
+                        }
+                    }
+
+                    next[p.Id] = new ProcSample { CpuTicks = cpuTicks, Read = readBytes, Write = writeBytes };
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+
+            _prevProc.Clear();
+            foreach (var kv in next) _prevProc[kv.Key] = kv.Value;
+
+            static string Top(Dictionary<string, double> map, double min)
+            {
+                string best = null;
+                double bv = min;
+                foreach (var kv in map)
+                {
+                    if (kv.Value > bv) { bv = kv.Value; best = kv.Key; }
+                }
+                return best;
+            }
+
+            _topCpuProcess = Top(cpu, 0.005);
+            _topMemProcess = Top(mem, 1);
+            _topDiskReadProcess = Top(read, 1024);
+            _topDiskWriteProcess = Top(write, 1024);
+            snap.TopCpuProcess = _topCpuProcess;
+            snap.TopMemProcess = _topMemProcess;
+            snap.TopDiskReadProcess = _topDiskReadProcess;
+            snap.TopDiskWriteProcess = _topDiskWriteProcess;
+            _procSampleAt = now;
+        }
+        catch { }
+    }
+
     private readonly AppConfig _cfg;
     private readonly Computer _computer;
     private readonly object _pollLock = new();
     private readonly List<Channel> _channels = new();
     private readonly Dictionary<string, Channel> _channelById = new();
     private readonly List<IHardware> _memHws = new();
+    private readonly List<IHardware> _storageHws = new();
+    private readonly List<IHardware> _netHws = new();
     private IHardware _cpuHw;
     private IHardware _mbHw;
     private IHardware _sioHw;
     private IHardware _gpuHw;
+    private AdlxGpuFan _gpuAdlx;
+    private IHardware _memTotalHw;
 
     private readonly List<double> _cpuHist = new();
     private readonly List<double> _gpuHist = new();
     private readonly List<double> _cpuTrend = new();
     private readonly List<double> _gpuTrend = new();
+    private readonly List<double> _cpuPowerTrend = new();
+    private readonly List<double> _gpuPowerTrend = new();
+    private readonly List<double> _netUpTrend = new();
+    private readonly List<double> _netDownTrend = new();
+    private readonly List<double> _diskReadTrend = new();
+    private readonly List<double> _diskWriteTrend = new();
+    private readonly List<double> _memTrend = new();
+    private readonly List<double> _cpuLoadTrend = new();
     private Timer _timer;
     private volatile bool _running;
     private bool _alarmActive;
@@ -156,12 +373,15 @@ public sealed class FanService : IDisposable
     public event Action<SensorSnapshot> SnapshotReady;
     public SensorSnapshot Latest { get; private set; } = new();
     public string HwSummary { get; private set; } = "";
+    public string CpuName { get; private set; } = "CPU";
+    public string GpuName { get; private set; } = "GPU";
 
     /// <summary>系统从睡眠/休眠唤醒后调用：清掉缓存的写入状态并立刻重放当前模式（睡眠常会把主板 PWM 重置回 BIOS 默认）。</summary>
     public void OnSystemResume()
     {
         lock (_pollLock)
         {
+            RestoreHardwareDefaults();
             foreach (var ch in _channels)
             {
                 ch.LastWritten = null;
@@ -169,9 +389,31 @@ public sealed class FanService : IDisposable
                 ch.OutPwm = null;
                 ch.HasPending = false;
                 ch.LastChangeTemp = double.NaN;
+                ch.StallPolls = 0;
             }
         }
         Kick();
+    }
+
+    /// <summary>
+    /// 无条件把所有通道交还 BIOS/驱动默认控制。
+    /// 上一次进程如果是被强制结束（没走 Dispose），SuperIO 可能还停在软件模式并保持旧的 0% 占空比；
+    /// 新进程的 LHM 状态会显示 Default，不能只靠 ControlMode==Software 判断，必须在启动/唤醒时主动复位。
+    /// </summary>
+    private void RestoreHardwareDefaults()
+    {
+        foreach (var ch in _channels)
+        {
+            try
+            {
+                if (ch.Adlx != null) ch.Adlx.ReleaseControl();
+                else if (ch.Control != null) ch.Control.SetDefault();
+            }
+            catch { }
+            ch.Touched = false;
+            ch.LastWritten = null;
+            ch.TargetPwm = null;
+        }
     }
 
     public FanService(AppConfig cfg)
@@ -184,13 +426,14 @@ public sealed class FanService : IDisposable
             IsGpuEnabled = true,
             IsMemoryEnabled = true,
             IsControllerEnabled = false,
-            IsStorageEnabled = false,
-            IsNetworkEnabled = false,
+            IsStorageEnabled = true,
+            IsNetworkEnabled = true,
             IsPsuEnabled = false,
             IsBatteryEnabled = false
         };
         _computer.Open();
         Discover();
+        RestoreHardwareDefaults();
         _running = true;
         _timer = new Timer(_ => PollSafe(), null, 200, Timeout.Infinite);
     }
@@ -220,11 +463,23 @@ public sealed class FanService : IDisposable
                     _mbHw = hw;
                     break;
                 case HardwareType.GpuNvidia:
-                    _gpuHw = hw;
+                case HardwareType.GpuAmd:
+                case HardwareType.GpuIntel:
+                    // 多显卡机器（如独显 + 核显）优先选独显，避免被后枚举到的核显覆盖
+                    if (_gpuHw == null || GpuPriority(hw.HardwareType) > GpuPriority(_gpuHw.HardwareType))
+                        _gpuHw = hw;
                     break;
                 case HardwareType.Memory:
                     if (hw.Name != "Virtual Memory" && hw.Name != "Total Memory")
                         _memHws.Add(hw);
+                    else if (hw.Name == "Total Memory")
+                        _memTotalHw = hw;
+                    break;
+                case HardwareType.Storage:
+                    _storageHws.Add(hw);
+                    break;
+                case HardwareType.Network:
+                    _netHws.Add(hw);
                     break;
             }
         }
@@ -268,8 +523,14 @@ public sealed class FanService : IDisposable
         if (_gpuHw != null)
         {
             _gpuHw.Update();
+            if (_gpuHw.HardwareType == HardwareType.GpuAmd)
+            {
+                try { _gpuAdlx = AdlxGpuFan.TryCreate(_gpuHw.Name); }
+                catch { _gpuAdlx = null; }
+            }
+
             var gcs = _gpuHw.Sensors.FirstOrDefault(s => s.SensorType == SensorType.Control && s.Control != null);
-            if (gcs != null)
+            if (gcs != null || _gpuAdlx != null)
             {
                 var ch = new Channel
                 {
@@ -278,10 +539,13 @@ public sealed class FanService : IDisposable
                     Kind = "gpu",
                     HardwareName = _gpuHw.Name,
                     ControlSensor = gcs,
-                    Control = gcs.Control,
-                    FanSensor = _gpuHw.Sensors.FirstOrDefault(s => s.SensorType == SensorType.Fan && s.Name == gcs.Name),
-                    MinPwm = gcs.Control.MinSoftwareValue,
-                    MaxPwm = gcs.Control.MaxSoftwareValue
+                    Control = gcs?.Control,
+                    Adlx = _gpuAdlx,
+                    FanSensor = gcs != null
+                        ? _gpuHw.Sensors.FirstOrDefault(s => s.SensorType == SensorType.Fan && s.Name == gcs.Name)
+                        : _gpuHw.Sensors.FirstOrDefault(s => s.SensorType == SensorType.Fan),
+                    MinPwm = _gpuAdlx != null ? 0 : (gcs != null ? gcs.Control.MinSoftwareValue : 0),
+                    MaxPwm = _gpuAdlx != null ? 100 : (gcs != null ? gcs.Control.MaxSoftwareValue : 100)
                 };
                 AddChannel(ch);
             }
@@ -289,6 +553,8 @@ public sealed class FanService : IDisposable
 
         string cpuName = _cpuHw?.Name ?? "CPU";
         string gpuName = _gpuHw?.Name ?? "GPU";
+        CpuName = cpuName;
+        GpuName = gpuName;
         HwSummary = $"{cpuName} · {gpuName}";
     }
 
@@ -297,6 +563,20 @@ public sealed class FanService : IDisposable
         _channels.Add(ch);
         _channelById[ch.Id] = ch;
         GetCfg(ch);
+    }
+
+    private static int GpuPriority(HardwareType type)
+    {
+        switch (type)
+        {
+            case HardwareType.GpuNvidia:
+            case HardwareType.GpuAmd:
+                return 2;
+            case HardwareType.GpuIntel:
+                return 1;
+            default:
+                return 0;
+        }
     }
 
     private static string ClassifyKind(string lhmName)
@@ -323,14 +603,27 @@ public sealed class FanService : IDisposable
         {
             cc = new ChannelConfig
             {
-                Mode = FanMode.Auto,
+                Mode = FanMode.Curve,
                 ManualPwm = Math.Clamp(45, ch.MinPwm, ch.MaxPwm),
                 TempSource = TempSources.DefaultFor(ch.Kind),
                 Points = CurvePresets.Get("balanced")
             };
             _cfg.Channels[ch.Id] = cc;
         }
-        if (string.IsNullOrEmpty(cc.TempSource)) cc.TempSource = TempSources.DefaultFor(ch.Kind);
+        if (cc.Mode == FanMode.Manual)
+        {
+            // 手动模式已并入曲线模式：把手动占空比迁移成一条恒定曲线
+            double p = Math.Clamp(cc.ManualPwm <= 0.001 ? 45 : cc.ManualPwm, 0, 100);
+            cc.Mode = FanMode.Curve;
+            cc.Points = new List<CurvePoint> { new(30, p), new(95, p) };
+        }
+        else if (cc.Mode == FanMode.Auto)
+        {
+            // 面板已移除自动/曲线切换，默认统一走曲线控制
+            cc.Mode = FanMode.Curve;
+        }
+        if (string.IsNullOrEmpty(cc.TempSource) || !TempSources.AllowedForKind(ch.Kind, cc.TempSource))
+            cc.TempSource = TempSources.DefaultFor(ch.Kind);
         if (cc.Points == null || cc.Points.Count < 2) cc.Points = CurvePresets.Get("balanced");
         return cc;
     }
@@ -341,6 +634,51 @@ public sealed class FanService : IDisposable
         foreach (var s in hw.Sensors)
             if (s.SensorType == type && s.Name == name) return s.Value;
         return null;
+    }
+
+    private static double? ReadCpuPackageTemp(IHardware hw)
+    {
+        if (hw == null) return null;
+        // Intel 名称优先，其次兼容 AMD Zen 在 LHM 中的各类封装温度名称
+        double? v = ReadAny(hw, SensorType.Temperature,
+            "CPU Package", "Core Max", "Core (Tctl/Tdie)", "Core (Tdie)", "Core (Tctl)",
+            "CCDs Max (Tdie)", "Core Average", "CCDs Average (Tdie)");
+        if (v.HasValue) return v;
+        double? max = null;
+        foreach (var s in hw.Sensors)
+        {
+            if (s.SensorType != SensorType.Temperature || !s.Value.HasValue) continue;
+            string n = s.Name ?? "";
+            if (n.StartsWith("Distance", StringComparison.OrdinalIgnoreCase)) continue;
+            double val = s.Value.Value;
+            if (val <= 0 || val > 150) continue;
+            if (!max.HasValue || val > max.Value) max = val;
+        }
+        return max;
+    }
+
+    private static double? ReadCpuCoreMaxTemp(IHardware hw)
+    {
+        if (hw == null) return null;
+        double? v = ReadAny(hw, SensorType.Temperature, "Core Max", "CCDs Max (Tdie)");
+        if (v.HasValue) return v;
+        double? max = null;
+        foreach (var s in hw.Sensors)
+        {
+            if (s.SensorType != SensorType.Temperature || !s.Value.HasValue) continue;
+            string n = s.Name ?? "";
+            bool isCore = n.StartsWith("Core #", StringComparison.OrdinalIgnoreCase)
+                || n.StartsWith("CPU Core #", StringComparison.OrdinalIgnoreCase)
+                || (n.StartsWith("CCD", StringComparison.OrdinalIgnoreCase)
+                    && n.Contains("(Tdie)", StringComparison.OrdinalIgnoreCase)
+                    && !n.Contains("Max", StringComparison.OrdinalIgnoreCase)
+                    && !n.Contains("Average", StringComparison.OrdinalIgnoreCase));
+            if (!isCore) continue;
+            double val = s.Value.Value;
+            if (val <= 0 || val > 150) continue;
+            if (!max.HasValue || val > max.Value) max = val;
+        }
+        return max;
     }
 
     private static double? ReadAny(IHardware hw, SensorType type, params string[] names)
@@ -399,24 +737,82 @@ public sealed class FanService : IDisposable
             {
                 try { m.Update(); } catch { }
             }
+            try { _memTotalHw?.Update(); } catch { }
+            foreach (var st in _storageHws)
+            {
+                try { st.Update(); } catch { }
+            }
+        }
+        foreach (var n in _netHws)
+        {
+            try { n.Update(); } catch { }
         }
 
         var snap = new SensorSnapshot { Time = DateTime.Now, Ready = true };
 
-        snap.CpuTemp = ReadAny(_cpuHw, SensorType.Temperature, "CPU Package", "Core Max", "Core Average");
-        snap.CpuCoreMax = Read(_cpuHw, SensorType.Temperature, "Core Max");
+        snap.CpuTemp = ReadCpuPackageTemp(_cpuHw);
+        snap.CpuCoreMax = ReadCpuCoreMaxTemp(_cpuHw);
         snap.CpuLoad = ReadAny(_cpuHw, SensorType.Load, "CPU Total");
-        snap.CpuPower = Read(_cpuHw, SensorType.Power, "CPU Package");
+        snap.CpuPower = ReadAny(_cpuHw, SensorType.Power,
+            "CPU Package", "Package", "CPU PPT", "PPT", "Package Power", "Total Power", "Core Power");
+
+        // CPU 最高核心频率（MHz）
+        if (_cpuHw != null)
+        {
+            double? maxClock = null;
+            foreach (var clk in _cpuHw.Sensors)
+            {
+                if (clk.SensorType != SensorType.Clock || !clk.Value.HasValue) continue;
+                string n = clk.Name ?? "";
+                if (n.StartsWith("P-Core", StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("E-Core", StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("CPU Core #", StringComparison.OrdinalIgnoreCase) ||
+                    n.StartsWith("Core #", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!maxClock.HasValue || clk.Value.Value > maxClock.Value) maxClock = clk.Value;
+                }
+            }
+            snap.CpuClockMhz = maxClock;
+        }
 
         snap.GpuTemp = Read(_gpuHw, SensorType.Temperature, "GPU Core");
         snap.GpuHotspot = Read(_gpuHw, SensorType.Temperature, "GPU Hot Spot");
         snap.GpuLoad = Read(_gpuHw, SensorType.Load, "GPU Core");
-        snap.GpuPower = ReadAny(_gpuHw, SensorType.Power, "GPU Package", "GPU Power");
+        snap.GpuPower = ReadAny(_gpuHw, SensorType.Power, "GPU Package", "GPU Power", "GPU PPT", "GPU Board Power");
+        double? gpuV = ReadAny(_gpuHw, SensorType.Voltage, "GPU Core Voltage", "GPU Core", "GPU Voltage", "GPU VDDCR_VDD");
+        if (!gpuV.HasValue && _gpuHw != null)
+        {
+            foreach (var vs in _gpuHw.Sensors)
+            {
+                if (vs.SensorType == SensorType.Voltage && vs.Value.HasValue && vs.Value.Value > 0.1 && vs.Value.Value < 2.5)
+                { gpuV = vs.Value; break; }
+            }
+        }
+        snap.GpuVoltage = gpuV;
+        snap.GpuClockMhz = Read(_gpuHw, SensorType.Clock, "GPU Core");
+        snap.GpuMemClockMhz = Read(_gpuHw, SensorType.Clock, "GPU Memory");
+        snap.GpuVramUsedMb = Read(_gpuHw, SensorType.SmallData, "GPU Memory Used");
+        snap.GpuVramTotalMb = Read(_gpuHw, SensorType.SmallData, "GPU Memory Total");
+        if (snap.GpuVramUsedMb.HasValue && snap.GpuVramTotalMb.HasValue && snap.GpuVramTotalMb.Value > 0)
+            snap.GpuVramPct = Math.Clamp(snap.GpuVramUsedMb.Value / snap.GpuVramTotalMb.Value * 100.0, 0, 100);
 
-        snap.MbCpuTemp = Read(_sioHw, SensorType.Temperature, "CPU");
+        snap.MbCpuTemp = ReadAny(_sioHw, SensorType.Temperature, "CPU");
         snap.MbSystemTemp = Read(_sioHw, SensorType.Temperature, "System");
-        snap.VrmTemp = Read(_sioHw, SensorType.Temperature, "VRM MOS");
-        snap.PchTemp = Read(_sioHw, SensorType.Temperature, "PCH");
+        snap.VrmTemp = ReadAny(_sioHw, SensorType.Temperature, "VRM MOS", "VRM");
+        snap.PchTemp = ReadAny(_sioHw, SensorType.Temperature, "PCH", "PCH Core", "PCHCore", "Chipset", "Chipset Core");
+        snap.CpuSocketTemp = ReadAny(_sioHw, SensorType.Temperature, "CPU Socket", "CPU Socket 0");
+        // CPU 电压优先用 CPU 内部读数，读不到再退回主板 SuperIO 的 Vcore
+        double? cpuV = ReadAny(_cpuHw, SensorType.Voltage, "CPU Core", "Core (SVI2 TFN)", "Core Average", "Vcore");
+        if (!cpuV.HasValue && _cpuHw != null)
+        {
+            foreach (var vs in _cpuHw.Sensors)
+            {
+                if (vs.SensorType == SensorType.Voltage && vs.Value.HasValue && vs.Value.Value > 0.1 && vs.Value.Value < 2.5)
+                { cpuV = vs.Value; break; }
+            }
+        }
+        if (!cpuV.HasValue) cpuV = Read(_sioHw, SensorType.Voltage, "Vcore");
+        snap.CpuVoltage = cpuV;
 
         double? memMax = null;
         foreach (var m in _memHws)
@@ -431,14 +827,85 @@ public sealed class FanService : IDisposable
         }
         snap.MemTemp = memMax;
 
-        foreach (var hw in _computer.Hardware)
+        if (_memTotalHw != null)
         {
-            if (hw.HardwareType == HardwareType.Memory && hw.Name == "Total Memory")
+            snap.MemUsedPct = Read(_memTotalHw, SensorType.Load, "Memory");
+            snap.MemUsedGB = Read(_memTotalHw, SensorType.Data, "Memory Used");
+            double? avail = Read(_memTotalHw, SensorType.Data, "Memory Available");
+            if (snap.MemUsedGB.HasValue && avail.HasValue) snap.MemTotalGB = snap.MemUsedGB + avail;
+        }
+        if (!snap.MemUsedPct.HasValue)
+        {
+            foreach (var hw in _computer.Hardware)
             {
-                snap.MemUsedPct = Read(hw, SensorType.Load, "Memory");
-                break;
+                if (hw.HardwareType == HardwareType.Memory && hw.Name == "Total Memory")
+                {
+                    snap.MemUsedPct = Read(hw, SensorType.Load, "Memory");
+                    break;
+                }
             }
         }
+
+        // 物理内存与提交内存（物理 + 页面文件，对应任务管理器/LiteMonitor 的“已提交”）
+        if (TryReadWindowsMemory(out double physUsedGB, out double physTotalGB,
+                out double commitUsedGB, out double commitLimitGB))
+        {
+            if (physTotalGB > 0)
+            {
+                snap.MemUsedGB = physUsedGB;
+                snap.MemTotalGB = physTotalGB;
+                snap.MemUsedPct = Math.Clamp(physUsedGB / physTotalGB * 100.0, 0, 100);
+            }
+            if (commitLimitGB > 0)
+            {
+                snap.MemCommitUsedGB = commitUsedGB;
+                snap.MemCommitLimitGB = commitLimitGB;
+            }
+        }
+
+        // 磁盘读写速率（字节/秒，汇总物理/逻辑磁盘）与最高盘温
+        if (_storageHws.Count > 0)
+        {
+            double dr = 0, dw = 0;
+            bool hasRead = false, hasWrite = false;
+            double? maxDiskTemp = null;
+            foreach (var st in _storageHws)
+            {
+                var r = Read(st, SensorType.Throughput, "Read Rate");
+                var w = Read(st, SensorType.Throughput, "Write Rate");
+                if (r.HasValue) { dr += r.Value; hasRead = true; }
+                if (w.HasValue) { dw += w.Value; hasWrite = true; }
+                var t = Read(st, SensorType.Temperature, "Composite Temperature");
+                if (t.HasValue && (!maxDiskTemp.HasValue || t.Value > maxDiskTemp.Value)) maxDiskTemp = t.Value;
+            }
+            if (hasRead) snap.DiskReadBps = Math.Max(0, dr);
+            if (hasWrite) snap.DiskWriteBps = Math.Max(0, dw);
+            snap.DiskMaxTemp = maxDiskTemp;
+        }
+
+        // 网络上传/下载速率（字节/秒，汇总活动网卡）
+        if (_netHws.Count > 0)
+        {
+            double up = 0, down = 0;
+            bool hasUp = false, hasDown = false;
+            foreach (var nh in _netHws)
+            {
+                var u = Read(nh, SensorType.Throughput, "Upload Speed");
+                var d = Read(nh, SensorType.Throughput, "Download Speed");
+                if (u.HasValue) { up += u.Value; hasUp = true; }
+                if (d.HasValue) { down += d.Value; hasDown = true; }
+            }
+            if (hasUp) snap.NetUpBps = Math.Max(0, up);
+            if (hasDown) snap.NetDownBps = Math.Max(0, down);
+        }
+
+        // 进程采样较耗资源（需枚举全部进程并读取句柄），约 2 秒一次即可
+        if (_procSampleAt == DateTime.MinValue || (now - _procSampleAt).TotalSeconds >= 1.8)
+            SampleTopProcesses(snap, now);
+        snap.TopCpuProcess = _topCpuProcess;
+        snap.TopMemProcess = _topMemProcess;
+        snap.TopDiskReadProcess = _topDiskReadProcess;
+        snap.TopDiskWriteProcess = _topDiskWriteProcess;
 
         snap.TempsByKey["cpu.package"] = snap.CpuTemp;
         snap.TempsByKey["cpu.max"] = snap.CpuCoreMax ?? snap.CpuTemp;
@@ -448,6 +915,7 @@ public sealed class FanService : IDisposable
         snap.TempsByKey["mb.system"] = snap.MbSystemTemp;
         snap.TempsByKey["mb.vrm"] = snap.VrmTemp;
         snap.TempsByKey["mb.pch"] = snap.PchTemp;
+        snap.TempsByKey["disk.max"] = snap.DiskMaxTemp;
         snap.TempsByKey["mem.dimm"] = snap.MemTemp;
 
         // 高温保护判断
@@ -455,11 +923,11 @@ public sealed class FanService : IDisposable
         string alarmMsg = "";
         if (_cfg.AlarmEnabled)
         {
-            if (snap.CpuTemp.HasValue && snap.CpuTemp.Value >= _cfg.CpuLimit) { hot = true; alarmMsg = $"CPU 已达 {snap.CpuTemp.Value:0}°C"; }
+            if (snap.CpuTemp.HasValue && snap.CpuTemp.Value >= _cfg.CpuLimit) { hot = true; alarmMsg = $"CPU 已达 {snap.CpuTemp.Value:0}℃"; }
             if (snap.GpuTemp.HasValue && snap.GpuTemp.Value >= _cfg.GpuLimit)
             {
                 hot = true;
-                alarmMsg = string.IsNullOrEmpty(alarmMsg) ? $"显卡已达 {snap.GpuTemp.Value:0}°C" : alarmMsg + $"、显卡已达 {snap.GpuTemp.Value:0}°C";
+                alarmMsg = string.IsNullOrEmpty(alarmMsg) ? $"显卡已达 {snap.GpuTemp.Value:0}℃" : alarmMsg + $"、显卡已达 {snap.GpuTemp.Value:0}℃";
             }
         }
 
@@ -506,6 +974,30 @@ public sealed class FanService : IDisposable
                 var cc = GetCfg(ch);
                 if (ch.HasControl)
                 {
+                    bool sioFan = ch.Adlx == null && ch.Control != null && ch.Kind != "gpu";
+
+                    // 软件控制中却连续读到风扇停转：立即交还主板 BIOS 控制，避免一直压在低占空比上
+                    if (sioFan && ch.Touched && ch.EverHadRpm && rpm.HasValue && rpm.Value <= 5)
+                    {
+                        ch.StallPolls++;
+                        if (ch.StallPolls >= 3 && (now - ch.LastSafetyFallback).TotalSeconds >= 15)
+                        {
+                            try { ch.Control.SetDefault(); } catch { }
+                            ch.Touched = false;
+                            ch.LastWritten = null;
+                            ch.OutPwm = null;
+                            ch.HasPending = false;
+                            ch.TargetPwm = null;
+                            ch.StallPolls = 0;
+                            ch.LastSafetyFallback = now;
+                            continue;
+                        }
+                    }
+                    else if (rpm.HasValue && rpm.Value > 5)
+                    {
+                        ch.StallPolls = 0;
+                    }
+
                     bool wantSoftware = forceAll || boost || cc.Mode != FanMode.Auto;
                     if (cc.Mode == FanMode.Auto && !forceAll && !boost) ch.OutPwm = null;
                     if (wantSoftware)
@@ -529,19 +1021,46 @@ public sealed class FanService : IDisposable
                             double want = rawTarget.Value;
                             double low = Math.Max(ch.MinPwm, Math.Max(0, Math.Min(100, cc.MinPct)));
                             double target = want <= 0.5 ? 0 : Math.Clamp(Math.Round(want), low, ch.MaxPwm);
+                            // 主板通道安全下限：无论手动还是曲线，都不向主板风扇/水泵下发停转指令
+                            if (sioFan && target < 30 && !forceAll && !boost) target = Math.Min(100, Math.Max(30, ch.MinPwm));
 
+                            if (ch.Adlx != null)
+                            {
+                                if (target <= 0.5 && !forceAll && !boost)
+                                {
+                                    ch.TargetPwm = 0;
+                                    ch.LastWritten = null;
+                                    if (!ch.Adlx.ReleaseControl() && !string.IsNullOrEmpty(ch.Adlx.LastError))
+                                        snap.Error = ch.Adlx.LastError;
+                                    ch.LastWrite = now;
+                                }
+                                else
+                                {
+                                    double adlxTarget = Math.Clamp(target,
+                                        Math.Max(1, ch.Adlx.MinPercent), Math.Max(1, ch.Adlx.MaxPercent));
+                                    ch.TargetPwm = adlxTarget;
+                                    bool needWrite = !ch.LastWritten.HasValue ||
+                                                     Math.Abs(ch.LastWritten.Value - adlxTarget) >= 0.6;
+                                    if (needWrite && (DateTime.UtcNow - ch.LastWrite).TotalMilliseconds >= 600)
+                                    {
+                                        if (ch.Adlx.SetPercent(adlxTarget)) ch.LastWritten = adlxTarget;
+                                        else if (!string.IsNullOrEmpty(ch.Adlx.LastError)) snap.Error = ch.Adlx.LastError;
+                                        ch.LastWrite = DateTime.UtcNow;
+                                    }
+                                }
+                            }
                             // 显卡 0% 释放控制权，交还驱动才能进入 0-RPM 停转
-                            if (ch.Kind == "gpu" && target <= 0.5 && !forceAll && !boost)
+                            else if (ch.Kind == "gpu" && target <= 0.5 && !forceAll && !boost)
                             {
                                 ch.TargetPwm = 0;
                                 ch.LastWritten = null;
-                                if (ch.Control.ControlMode == ControlMode.Software)
+                                if (ch.Control != null && ch.Control.ControlMode == ControlMode.Software)
                                 {
                                     ch.Control.SetDefault();
                                     ch.LastWrite = now;
                                 }
                             }
-                            else
+                            else if (ch.Control != null)
                             {
                                 target = Math.Clamp(target, ch.MinPwm, ch.MaxPwm);
                                 ch.TargetPwm = target;
@@ -551,6 +1070,7 @@ public sealed class FanService : IDisposable
                                 if (needWrite && (mode != ControlMode.Software || (DateTime.UtcNow - ch.LastWrite).TotalMilliseconds >= 600))
                                 {
                                     ch.Control.SetSoftware((float)target);
+                                    ch.Touched = true;
                                     ch.LastWritten = target;
                                     ch.LastWrite = DateTime.UtcNow;
                                 }
@@ -562,9 +1082,16 @@ public sealed class FanService : IDisposable
                         ch.TargetPwm = null;
                         ch.LastWritten = null;
                         ch.OutPwm = null;
-                        if (ch.Control.ControlMode == ControlMode.Software)
+                        if (ch.Adlx != null)
+                        {
+                            if (!ch.Adlx.ReleaseControl() && !string.IsNullOrEmpty(ch.Adlx.LastError))
+                                snap.Error = ch.Adlx.LastError;
+                            ch.LastWrite = now;
+                        }
+                        else if (ch.Control != null && (ch.Touched || ch.Control.ControlMode == ControlMode.Software))
                         {
                             ch.Control.SetDefault();
+                            ch.Touched = false;
                             ch.LastWrite = DateTime.UtcNow;
                         }
                     }
@@ -598,8 +1125,31 @@ public sealed class FanService : IDisposable
         }
         snap.CpuTempHistory = _cpuHist.ToArray();
         snap.GpuTempHistory = _gpuHist.ToArray();
+
+        static void PushTrend(List<double> list, double value, int max)
+        {
+            list.Add(value);
+            while (list.Count > max) list.RemoveAt(0);
+        }
+
+        PushTrend(_cpuPowerTrend, snap.CpuPower ?? 0, TrendMax);
+        PushTrend(_gpuPowerTrend, snap.GpuPower ?? 0, TrendMax);
+        PushTrend(_netUpTrend, snap.NetUpBps ?? 0, TrendMax);
+        PushTrend(_netDownTrend, snap.NetDownBps ?? 0, TrendMax);
+        PushTrend(_diskReadTrend, snap.DiskReadBps ?? 0, TrendMax);
+        PushTrend(_diskWriteTrend, snap.DiskWriteBps ?? 0, TrendMax);
+        PushTrend(_memTrend, snap.MemUsedPct ?? 0, TrendMax);
+        PushTrend(_cpuLoadTrend, snap.CpuLoad ?? 0, TrendMax);
         snap.CpuTrend = _cpuTrend.ToArray();
         snap.GpuTrend = _gpuTrend.ToArray();
+        snap.CpuPowerTrend = _cpuPowerTrend.ToArray();
+        snap.GpuPowerTrend = _gpuPowerTrend.ToArray();
+        snap.NetUpTrend = _netUpTrend.ToArray();
+        snap.NetDownTrend = _netDownTrend.ToArray();
+        snap.DiskReadTrend = _diskReadTrend.ToArray();
+        snap.DiskWriteTrend = _diskWriteTrend.ToArray();
+        snap.MemTrend = _memTrend.ToArray();
+        snap.CpuLoadTrend = _cpuLoadTrend.ToArray();
 
         // 通道视图
         foreach (var ch in _channels)
@@ -760,8 +1310,8 @@ public sealed class FanService : IDisposable
         {
             if (!ch.HasControl) continue;
             var cc = GetCfg(ch);
-            cc.Mode = FanMode.Manual;
-            cc.ManualPwm = 100;
+            cc.Mode = FanMode.Curve;
+            cc.Points = new List<CurvePoint> { new(30, 100), new(95, 100) };
             ch.OutPwm = null;
         }
         _cfg.ActivePreset = "full";
@@ -913,10 +1463,30 @@ public sealed class FanService : IDisposable
                 cpuTemp = s.CpuTemp,
                 cpuLoad = s.CpuLoad,
                 cpuPower = s.CpuPower,
+                cpuClockMhz = s.CpuClockMhz,
+                cpuVoltage = s.CpuVoltage,
                 gpuTemp = s.GpuTemp,
                 gpuHotspot = s.GpuHotspot,
                 gpuLoad = s.GpuLoad,
                 gpuPower = s.GpuPower,
+                gpuVoltage = s.GpuVoltage,
+                gpuClockMhz = s.GpuClockMhz,
+                gpuVramUsedMB = s.GpuVramUsedMb,
+                gpuVramTotalMB = s.GpuVramTotalMb,
+                memUsedPct = s.MemUsedPct,
+                memUsedGB = s.MemUsedGB,
+                memTotalGB = s.MemTotalGB,
+                memCommitUsedGB = s.MemCommitUsedGB,
+                memCommitLimitGB = s.MemCommitLimitGB,
+                netUpBps = s.NetUpBps,
+                netDownBps = s.NetDownBps,
+                diskReadBps = s.DiskReadBps,
+                diskWriteBps = s.DiskWriteBps,
+                diskMaxTemp = s.DiskMaxTemp,
+                topCpuProcess = s.TopCpuProcess,
+                topMemProcess = s.TopMemProcess,
+                topDiskReadProcess = s.TopDiskReadProcess,
+                topDiskWriteProcess = s.TopDiskWriteProcess,
                 alarm = s.AlarmActive,
                 scene = s.SceneActive,
                 sceneText = s.SceneText,
@@ -934,7 +1504,7 @@ public sealed class FanService : IDisposable
                     hasFan = c.HasFan
                 }).ToArray()
             };
-            string json = JsonSerializer.Serialize(obj, new JsonSerializerOptions { WriteIndented = true });
+            string json = JsonSerializer.Serialize(obj, StatusJsonOptions);
             string tmp = SettingsStore.StatusPath + ".tmp";
             File.WriteAllText(tmp, json);
             File.Move(tmp, SettingsStore.StatusPath, true);
@@ -950,17 +1520,31 @@ public sealed class FanService : IDisposable
         try
         {
             string day = s.Time.ToString("yyyyMMdd");
+            string header = "time,cpuTemp,cpuLoad,cpuPower,gpuTemp,gpuHotspot,gpuLoad,gpuPower,mbSystem,vrm,pch,memTemp," +
+                            "memUsedGB,memTotalGB,memCommitUsedGB,memCommitLimitGB,cpuVoltage,gpuVoltage," +
+                            string.Join(",", _channels.Select(c => c.Id.Replace(":", "_") + "_rpm," + c.Id.Replace(":", "_") + "_pwm"));
             string path = Path.Combine(SettingsStore.LogDir, $"monitor-{day}.csv");
             if (_logWriter == null || _logDay != day)
             {
                 _logWriter?.Dispose();
                 Directory.CreateDirectory(SettingsStore.LogDir);
+                var baseName = $"monitor-{day}";
+                for (int i = 1; i <= 99; i++)
+                {
+                    string candidate = Path.Combine(SettingsStore.LogDir, i == 1 ? baseName + ".csv" : $"{baseName}-{i}.csv");
+                    if (!File.Exists(candidate)) { path = candidate; break; }
+                    try
+                    {
+                        using var sr = new StreamReader(new FileStream(candidate, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+                        if (sr.ReadLine() == header) { path = candidate; break; }
+                    }
+                    catch { }
+                }
                 bool isNew = !File.Exists(path);
                 _logWriter = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
                 _logDay = day;
                 if (isNew)
-                    _logWriter.WriteLine("time,cpuTemp,cpuLoad,cpuPower,gpuTemp,gpuHotspot,gpuLoad,gpuPower,mbSystem,vrm,pch,memTemp," +
-                                         string.Join(",", _channels.Select(c => c.Id.Replace(":", "_") + "_rpm," + c.Id.Replace(":", "_") + "_pwm")));
+                    _logWriter.WriteLine(header);
             }
             var inv = CultureInfo.InvariantCulture;
             var parts = new List<string>
@@ -968,7 +1552,9 @@ public sealed class FanService : IDisposable
                 s.Time.ToString("yyyy-MM-dd HH:mm:ss", inv),
                 F(s.CpuTemp), F(s.CpuLoad), F(s.CpuPower),
                 F(s.GpuTemp), F(s.GpuHotspot), F(s.GpuLoad), F(s.GpuPower),
-                F(s.MbSystemTemp), F(s.VrmTemp), F(s.PchTemp), F(s.MemTemp)
+                F(s.MbSystemTemp), F(s.VrmTemp), F(s.PchTemp), F(s.MemTemp),
+                F(s.MemUsedGB), F(s.MemTotalGB), F(s.MemCommitUsedGB), F(s.MemCommitLimitGB),
+                F(s.CpuVoltage), F(s.GpuVoltage)
             };
             foreach (var c in _channels)
             {
@@ -992,8 +1578,11 @@ public sealed class FanService : IDisposable
         foreach (var ch in _channels)
         {
             var cc = GetCfg(ch);
-            cc.Mode = FanMode.Auto;
+            cc.Mode = FanMode.Curve;
+            cc.Points = CurvePresets.Get("balanced");
+            cc.TempSource = TempSources.DefaultFor(ch.Kind);
             ch.OutPwm = null;
+            ResetCurveState(ch.Id);
         }
         _cfg.ActivePreset = "";
         Kick();
@@ -1030,11 +1619,12 @@ public sealed class FanService : IDisposable
                     cc.TempSource = TempSources.DefaultFor(ch.Kind);
                     break;
                 case "full":
-                    cc.Mode = FanMode.Manual;
-                    cc.ManualPwm = 100;
+                    cc.Mode = FanMode.Curve;
+                    cc.Points = new List<CurvePoint> { new(30, 100), new(95, 100) };
                     break;
                 case "auto":
-                    cc.Mode = FanMode.Auto;
+                    cc.Mode = FanMode.Curve;
+                    cc.Points = CurvePresets.Get("balanced");
                     break;
             }
         }
@@ -1069,11 +1659,22 @@ public sealed class FanService : IDisposable
             {
                 try
                 {
-                    if (ch.HasControl && ch.Control.ControlMode == ControlMode.Software)
+                    if (ch.Adlx == null && ch.HasControl && ch.Control != null &&
+                        (ch.Touched || ch.Control.ControlMode == ControlMode.Software))
+                    {
                         ch.Control.SetDefault();
+                        ch.Touched = false;
+                    }
+                    else if (ch.Adlx != null)
+                    {
+                        // 退出时把 AMD 显卡风扇交还驱动自动控制
+                        ch.Adlx.ReleaseControl();
+                    }
                 }
                 catch { }
             }
+            try { _gpuAdlx?.Dispose(); } catch { }
+            _gpuAdlx = null;
             try { _computer.Close(); } catch { }
             try { _logWriter?.Dispose(); } catch { }
         }

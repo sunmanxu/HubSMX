@@ -14,6 +14,7 @@ public static class Program
         string shotPath = null, shotPage = null;
         string preset = null;
         int? boost = null;
+        bool exitReq = Array.IndexOf(args, "--exit") >= 0;
         foreach (var a in args)
         {
             if (a.StartsWith("--shot=", StringComparison.OrdinalIgnoreCase)) shotPath = a.Substring("--shot=".Length);
@@ -22,6 +23,7 @@ public static class Program
             else if (a.StartsWith("--preset=", StringComparison.OrdinalIgnoreCase)) preset = a.Substring("--preset=".Length);
             else if (a.StartsWith("--boost=", StringComparison.OrdinalIgnoreCase) && int.TryParse(a.Substring("--boost=".Length), out int bm)) boost = bm;
         }
+        if (exitReq) return CliUtil.SendExit();
         if (!string.IsNullOrEmpty(preset) || boost.HasValue)
             return CliUtil.SendCommand(preset, boost);
 

@@ -13,22 +13,34 @@ namespace HubSMX;
 
 /// <summary>
 /// 任务栏内部信息条：无边框置顶窗口，按任务栏/托盘/图标的实时几何自动摆进任务栏空白段
-/// （左邻任务栏图标、右邻托盘区），显示 CPU/GPU 温度、CPU 风扇转速占空比、
-/// 当前控温曲线缩略图与实时工作点。悬停展开主面板，点击打开主面板；前台全屏或没有足够空间时自动隐藏。
-/// 用 WinForms + GDI+ 自绘（Win11 上跨进程 WS_CHILD 子窗口无法被 DWM 合成，改贴任务栏带内实现同样观感）。
+/// （左邻任务栏图标、右邻托盘区），两行排版显示 CPU / GPU 温度、功率、利用率与电压、网速上下行、磁盘读写速率、
+/// 物理内存与已提交内存，以及 CPU+GPU 总功率走势缩略图。悬停展开主面板，点击打开主面板；前台全屏或没有足够空间时自动隐藏。
+/// 与 LiteMonitor 同款任务栏嵌入方式：SetParent 挂到 Shell_TrayWnd 成为任务栏子窗口，
+/// 由任务栏合成，位于任务栏内部，不会被任务栏或前台窗口压住。
+/// 用 WinForms + GDI+ 自绘（分层窗口颜色键挖空任务栏背景色，只显示圆角卡片）。
 /// </summary>
 public sealed class TaskbarStrip : Form
 {
-    /// <summary>完整模式（带曲线缩略图）的目标宽度（DIP）。</summary>
-    public const double DesiredFullWidth = 432;
-    /// <summary>紧凑模式（隐藏曲线缩略图，只留温度+转速）的目标宽度（DIP）。</summary>
-    public const double CompactWidth = 320;
+    /// <summary>完整模式（带总功率走势缩略图）的固定宽度（DIP）。</summary>
+    public const double DesiredFullWidth = 468;
+    /// <summary>紧凑模式隐藏走势缩略图，只保留数值列，左右按内容紧凑收拢。</summary>
+    public const double CompactWidth = 380;
 
     private const uint WS_EX_TOOLWINDOW = 0x00000080;
+    private const uint WS_EX_LAYERED = 0x00080000;
     private const uint WS_EX_NOACTIVATE = 0x08000000;
     private const uint WS_EX_APPWINDOW = 0x00040000;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_SHOWWINDOW = 0x0040;
+    private const uint LWA_COLORKEY = 0x00000001;
+    private const int GWL_STYLE = -16;
+    private const int WS_POPUP = unchecked((int)0x80000000);
+    private const int WS_CHILD = 0x40000000;
+    private const int WS_VISIBLE = 0x10000000;
+    private const int WS_CLIPSIBLINGS = 0x04000000;
     private const int SW_HIDE = 0;
 
     private static readonly HashSet<string> SystemTaskbarClasses = new(StringComparer.OrdinalIgnoreCase)
@@ -54,19 +66,45 @@ public sealed class TaskbarStrip : Form
     private int _mode;          // 0=隐藏 1=紧凑 2=完整
     private int _lastIconRight = -1;
     private int _lastX, _lastY, _lastW, _lastH;
+    private uint _colorKey;
+    private bool _hasColorKey;
 
-    // 绘制数据
-    private string _cpuText = "--", _gpuText = "--", _fanText = "-- RPM · --", _tagText = "";
+    // 绘制数据（两行：上排 CPU，下排 GPU，后面依次是利用率/电压、内存、读写、网速）
+    private string _cpuTempText = "--", _cpuPowerText = "--W", _upText = "0B", _downText = "0B", _readText = "0B", _writeText = "0B", _tagText = "";
+    private string _gpuTempText = "--", _gpuPowerText = "--W", _totalPowerText = "--W";
+    private string _memPhysText = "--/--G", _memCommitText = "--/--G";
+    private string _cpuAvText = "--% --V", _gpuAvText = "--% --V";
     private Color _cpuColor = Color.FromArgb(242, 246, 252);
     private Color _gpuColor = Color.FromArgb(242, 246, 252);
+    private Color _netColor = Color.FromArgb(234, 241, 251);
+    private readonly Dictionary<string, string> _extraText = new();
+    private readonly Dictionary<string, Color> _extraColor = new();
+    private string _widthSig = "";
+    private double _cachedFullDip = DesiredFullWidth, _cachedCompactDip = CompactWidth;
+
+    private sealed class ExtraDef
+    {
+        public string Key, Label, Sample;
+        public ExtraDef(string key, string label, string sample) { Key = key; Label = label; Sample = sample; }
+    }
+
+    private static readonly ExtraDef[] ExtraDefs =
+    {
+        new("mb_temp", "主板", "100℃"),
+        new("cpu_socket_temp", "CPU座", "100℃"),
+        new("vrm_temp", "VRM", "100℃"),
+        new("pch_temp", "PCH", "100℃"),
+        new("mem_temp", "内存", "100℃"),
+        new("ssd_temp", "SSD", "100℃"),
+        new("vram", "显存", "99.9/99.9G"),
+    };
+    private double[] _powerTrend = Array.Empty<double>();
+    private double? _lastPower;
+    private DateTime _lastClickAt = DateTime.MinValue;
+    private Point _lastClickPos;
     private bool _tagVisible;
     private Color _tagBg = Color.FromArgb(0x33, 0xD6, 0x5C, 0x5C);
     private Color _tagFg = Color.FromArgb(0xFF, 0xD2, 0xD2);
-    private IReadOnlyList<CurvePoint> _pts = Array.Empty<CurvePoint>();
-    private double? _temp, _pct;
-    private Color _accent = Color.FromArgb(87, 169, 255);
-    private bool _active = true;
-    private string _thumbLabel = "CPU 曲线";
     private Color _taskbarBg = Color.FromArgb(0x20, 0x20, 0x20);
 
     public bool IsDocked => !_forceOff && _cfg.ShowTaskbarStrip && _shown;
@@ -81,7 +119,7 @@ public sealed class TaskbarStrip : Form
         get
         {
             var cp = base.CreateParams;
-            cp.ExStyle |= unchecked((int)(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
+            cp.ExStyle |= unchecked((int)(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED));
             cp.ExStyle &= ~unchecked((int)WS_EX_APPWINDOW);
             return cp;
         }
@@ -97,7 +135,7 @@ public sealed class TaskbarStrip : Form
         Text = "HubSMX 任务栏信息条";
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
-        TopMost = true;
+        TopMost = false;
         StartPosition = FormStartPosition.Manual;
         Location = new Point(-4000, -4000);
         Size = new Size(864, 72);
@@ -105,13 +143,30 @@ public sealed class TaskbarStrip : Form
         MinimizeBox = false;
         MaximizeBox = false;
         ControlBox = false;
-        BackColor = Color.FromArgb(0x16, 0x1D, 0x27);
+        BackColor = Color.FromArgb(0x20, 0x20, 0x20);
         DoubleBuffered = true;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
         Cursor = Cursors.Hand;
 
-        MouseEnter += (_, __) => { try { _onHover?.Invoke(); } catch { } };
-        MouseUp += (_, e) => { if (e.Button == MouseButtons.Left) { try { _onClick?.Invoke(); } catch { } } };
+        MouseEnter += (_, __) => { try { if (!IsForegroundFullscreen()) _onHover?.Invoke(); } catch { } };
+        // 仅当设置开启时，双击数据条才打开主页面；默认关闭，单击不触发
+        MouseUp += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left || !_cfg.DoubleClickStripOpen) return;
+            var now = DateTime.UtcNow;
+            bool dbl = (now - _lastClickAt).TotalMilliseconds <= SystemInformation.DoubleClickTime
+                && Math.Abs(e.X - _lastClickPos.X) <= 4 && Math.Abs(e.Y - _lastClickPos.Y) <= 4;
+            if (dbl)
+            {
+                _lastClickAt = DateTime.MinValue;
+                try { _onClick?.Invoke(); } catch { }
+            }
+            else
+            {
+                _lastClickAt = now;
+                _lastClickPos = e.Location;
+            }
+        };
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
         _timer.Tick += (_, __) => TimerTick();
@@ -172,9 +227,9 @@ public sealed class TaskbarStrip : Form
         }
         try
         {
-            Show(); // 顶层无边框窗口，屏幕外显示后再摆到任务栏空档
-            _hwnd = Handle;
+            _hwnd = Handle; // 先创建隐藏句柄，随后 SetParent 挂到任务栏并转成 WS_CHILD
             _created = _hwnd != IntPtr.Zero;
+            if (_created) ApplyColorKey();
             return _created;
         }
         catch { return false; }
@@ -235,8 +290,8 @@ public sealed class TaskbarStrip : Form
         int avail = rightEdge - leftBoundary;
         if (avail <= 0) return false;
 
-        int fullPx = (int)Math.Round(DesiredFullWidth * scale);
-        int compactPx = (int)Math.Round(CompactWidth * scale);
+        int fullPx = (int)Math.Round(ComputeDesiredWidths().full * scale);
+        int compactPx = (int)Math.Round(ComputeDesiredWidths().compact * scale);
         int mode;
         if (_mode == 2)
         {
@@ -256,6 +311,11 @@ public sealed class TaskbarStrip : Form
             else if (avail >= compactPx + 2) mode = 1;
             else mode = 0;
         }
+        // 用户额外开启了很多参数导致内容宽度超过任务栏空位时，不整体隐藏：保留左侧核心数值，右侧超出部分裁剪
+        if (mode == 0 && avail >= (int)Math.Round(380 * scale))
+        {
+            mode = 1;
+        }
         if (mode == 0) return false;
 
         int widthPx = mode == 2 ? fullPx : compactPx;
@@ -266,10 +326,22 @@ public sealed class TaskbarStrip : Form
         if (cardH < 20) cardH = tbH;
         int yScreen = tb.Top + (tbH - cardH) / 2;
 
-        // 顶层置顶分层窗口贴在任务栏空档内（视觉上等同于嵌在任务栏里，避免跨进程子窗口在 Win11 上不合成的问题）
+        // 与 LiteMonitor 相同：SetParent 挂到 Shell_TrayWnd 成为任务栏的子窗口，
+        // 由任务栏自己合成和裁剪，任务栏/前台窗口都不可能再把它盖住。
+        if (GetParent(_hwnd) != taskbar)
+        {
+            ShowWindow(_hwnd, SW_HIDE);
+            SetParent(_hwnd, taskbar);
+            ApplyChildWindowStyle();
+            _lastX = _lastY = _lastW = _lastH = 0;
+        }
+        ApplyColorKey();
+
+        int clientX = xScreen - tb.Left;
+        int clientY = yScreen - tb.Top;
         if (_lastX != xScreen || _lastY != yScreen || _lastW != widthPx || _lastH != cardH || !IsWindowVisible(_hwnd))
         {
-            SetWindowPos(_hwnd, new IntPtr(-1), xScreen, yScreen, widthPx, cardH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetWindowPos(_hwnd, IntPtr.Zero, clientX, clientY, widthPx, cardH, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             _lastX = xScreen; _lastY = yScreen; _lastW = widthPx; _lastH = cardH;
             Invalidate();
         }
@@ -279,6 +351,24 @@ public sealed class TaskbarStrip : Form
         _shown = true;
         if (modeChanged) Invalidate();
         return true;
+    }
+
+    private void ApplyChildWindowStyle()
+    {
+        int style = GetWindowLong(_hwnd, GWL_STYLE);
+        style &= ~WS_POPUP;
+        style |= WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
+        SetWindowLong(_hwnd, GWL_STYLE, style);
+    }
+
+    private void ApplyColorKey()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        uint key = (uint)(_taskbarBg.R | (_taskbarBg.G << 8) | (_taskbarBg.B << 16));
+        if (_hasColorKey && key == _colorKey) return;
+        _colorKey = key;
+        _hasColorKey = true;
+        SetLayeredWindowAttributes(_hwnd, key, 0, LWA_COLORKEY);
     }
 
     private List<RECT> FindOtherTaskbarOverlays(IntPtr taskbar, RECT tb)
@@ -416,14 +506,55 @@ public sealed class TaskbarStrip : Form
         try
         {
             bool changed = false;
-            string cpu = s.CpuTemp.HasValue ? $"{s.CpuTemp.Value:0}°" : "--";
+            string cpu = s.CpuTemp.HasValue ? $"{s.CpuTemp.Value:0}℃" : "--";
             Color cpuColor = TempColor(s.CpuTemp);
-            if (cpu != _cpuText) { _cpuText = cpu; changed = true; }
+            if (cpu != _cpuTempText) { _cpuTempText = cpu; changed = true; }
             if (cpuColor != _cpuColor) { _cpuColor = cpuColor; changed = true; }
-            string gpuTxt = s.GpuTemp.HasValue ? $"{s.GpuTemp.Value:0}°" : "--";
+
+            int cpuW = s.CpuPower.HasValue ? (int)Math.Round(s.CpuPower.Value, MidpointRounding.AwayFromZero) : 0;
+            int gpuW = s.GpuPower.HasValue ? (int)Math.Round(s.GpuPower.Value, MidpointRounding.AwayFromZero) : 0;
+            string power = s.CpuPower.HasValue ? $"{cpuW}W" : "--W";
+            if (power != _cpuPowerText) { _cpuPowerText = power; changed = true; }
+
+            string gpu = s.GpuTemp.HasValue ? $"{s.GpuTemp.Value:0}℃" : "--";
             Color gpuColor = TempColor(s.GpuTemp);
-            if (gpuTxt != _gpuText) { _gpuText = gpuTxt; changed = true; }
+            if (gpu != _gpuTempText) { _gpuTempText = gpu; changed = true; }
             if (gpuColor != _gpuColor) { _gpuColor = gpuColor; changed = true; }
+            string gpuPower = s.GpuPower.HasValue ? $"{gpuW}W" : "--W";
+            if (gpuPower != _gpuPowerText) { _gpuPowerText = gpuPower; changed = true; }
+
+            // 总功率 = 界面上显示的 CPU 瓦数 + GPU 瓦数，避免各自四舍五入后相加对不上
+            string totalPower = (s.CpuPower.HasValue || s.GpuPower.HasValue)
+                ? $"{(s.CpuPower.HasValue ? cpuW : 0) + (s.GpuPower.HasValue ? gpuW : 0)}W" : "--W";
+            if (totalPower != _totalPowerText) { _totalPowerText = totalPower; changed = true; }
+
+            string cpuAv = FormatAv(s.CpuLoad, s.CpuVoltage);
+            string gpuAv = FormatAv(s.GpuLoad, s.GpuVoltage);
+            if (cpuAv != _cpuAvText) { _cpuAvText = cpuAv; changed = true; }
+            if (gpuAv != _gpuAvText) { _gpuAvText = gpuAv; changed = true; }
+
+            string up = RateFormat.Compact(s.NetUpBps ?? 0);
+            string down = RateFormat.Compact(s.NetDownBps ?? 0);
+            string read = RateFormat.Compact(s.DiskReadBps ?? 0);
+            string write = RateFormat.Compact(s.DiskWriteBps ?? 0);
+            if (up != _upText) { _upText = up; changed = true; }
+            if (down != _downText) { _downText = down; changed = true; }
+            if (read != _readText) { _readText = read; changed = true; }
+            if (write != _writeText) { _writeText = write; changed = true; }
+
+            string memPhys = FormatMemPair(s.MemUsedGB, s.MemTotalGB);
+            string memCommit = FormatMemPair(s.MemCommitUsedGB, s.MemCommitLimitGB);
+            if (memPhys != _memPhysText) { _memPhysText = memPhys; changed = true; }
+            if (memCommit != _memCommitText) { _memCommitText = memCommit; changed = true; }
+
+            // 原主面板附加参数（现在设置页开关控制，可加入任务栏）
+            SetExtra("mb_temp", FormatTemp(s.MbSystemTemp), TempColor(s.MbSystemTemp), ref changed);
+            SetExtra("cpu_socket_temp", FormatTemp(s.CpuSocketTemp), TempColor(s.CpuSocketTemp), ref changed);
+            SetExtra("vrm_temp", FormatTemp(s.VrmTemp), TempColor(s.VrmTemp), ref changed);
+            SetExtra("pch_temp", FormatTemp(s.PchTemp), TempColor(s.PchTemp), ref changed);
+            SetExtra("mem_temp", FormatTemp(s.MemTemp), TempColor(s.MemTemp), ref changed);
+            SetExtra("ssd_temp", FormatTemp(s.DiskMaxTemp), TempColor(s.DiskMaxTemp), ref changed);
+            SetExtra("vram", FormatVram(s.GpuVramUsedMb, s.GpuVramTotalMb), Hex("#A5B4FC"), ref changed);
 
             bool tagVis = false;
             string tag = "";
@@ -448,48 +579,17 @@ public sealed class TaskbarStrip : Form
             if (tagBg != _tagBg) { _tagBg = tagBg; changed = true; }
             if (tagFg != _tagFg) { _tagFg = tagFg; changed = true; }
 
-            var cpuFan = s.Channels.FirstOrDefault(c => c.Kind == "cpu" && c.HasFan) ?? s.Channels.FirstOrDefault(c => c.Kind == "cpu");
-            string fan;
-            if (cpuFan != null)
+            var trend = CombinePowerTrend(s.CpuPowerTrend, s.GpuPowerTrend);
+            bool trendChanged = trend.Length != _powerTrend.Length;
+            if (!trendChanged && trend.Length > 0)
             {
-                string rpm = cpuFan.Rpm.HasValue ? $"{cpuFan.Rpm.Value:0}" : "--";
-                if (_tagVisible) fan = $"{rpm} RPM";
-                else
-                {
-                    string pwm = cpuFan.Pwm.HasValue ? $"{cpuFan.Pwm.Value:0}%" : "--";
-                    fan = $"{rpm} RPM · {pwm}";
-                }
+                double last = trend[trend.Length - 1];
+                trendChanged = double.IsNaN(_lastPower ?? double.NaN) || _lastPower != last || _powerTrend[0] != trend[0];
             }
-            else fan = "-- RPM · --";
-            if (fan != _fanText) { _fanText = fan; changed = true; }
-
-            if (_mode == 2)
+            if (trendChanged)
             {
-                var gpu = s.Channels.FirstOrDefault(c => c.Kind == "gpu");
-                ChannelView pick = null;
-                bool active = false;
-                if (cpuFan != null && cpuFan.Mode == FanMode.Curve) { pick = cpuFan; active = true; }
-                else if (gpu != null && gpu.Mode == FanMode.Curve) { pick = gpu; active = true; }
-                else pick = cpuFan ?? gpu;
-
-                if (pick != null && svc != null)
-                {
-                    var cc = svc.GetConfig(pick.Id);
-                    var pts = cc.Points != null && cc.Points.Count >= 2 ? cc.Points : CurvePresets.Get("balanced");
-                    bool isGpu = pick.Kind == "gpu";
-                    double? temp = cc.TempSource != null && s.TempsByKey.TryGetValue(cc.TempSource, out var tv) && tv.HasValue
-                        ? tv
-                        : (isGpu ? s.GpuTemp : s.CpuTemp);
-                    double? pct = temp.HasValue ? Math.Clamp(Math.Round(CurveMath.Eval(pts, temp.Value)), 0, 100) : (double?)null;
-                    Color accent = isGpu ? Hex("#3DDC97") : Hex("#57A9FF");
-                    string label = isGpu ? "GPU 曲线" : "CPU 曲线";
-                    _pts = pts;
-                    _temp = temp;
-                    _pct = pct;
-                    _accent = accent;
-                    _active = active;
-                    _thumbLabel = label;
-                }
+                _powerTrend = trend;
+                _lastPower = trend.Length > 0 ? trend[trend.Length - 1] : (double?)null;
                 changed = true;
             }
 
@@ -501,17 +601,173 @@ public sealed class TaskbarStrip : Form
         catch { }
     }
 
+    /// <summary>任务栏内存显示：36/128G（已用/总量，四舍五入到整数 GB）。</summary>
+    private static string FormatMemPair(double? used, double? total)
+    {
+        if (!used.HasValue || !total.HasValue || total.Value <= 0) return "--/--G";
+        long u = (long)Math.Round(used.Value, MidpointRounding.AwayFromZero);
+        long t = (long)Math.Ceiling(total.Value - 0.001);
+        return $"{u}/{t}G";
+    }
+
+    /// <summary>任务栏利用率+电压显示：37% 1.16V。</summary>
+    private static string FormatAv(double? load, double? voltage)
+    {
+        string l = load.HasValue ? $"{Math.Clamp(load.Value, 0, 100):0}%" : "--%";
+        string v = voltage.HasValue ? $"{voltage.Value:0.00}V" : "--V";
+        return $"{l} {v}";
+    }
+
+    private static string FormatTemp(double? t) => t.HasValue ? $"{t.Value:0}℃" : "--℃";
+
+    private static string FormatVram(double? usedMb, double? totalMb)
+    {
+        if (!usedMb.HasValue || !totalMb.HasValue || totalMb.Value <= 0) return "--/--G";
+        return $"{usedMb.Value / 1024.0:0.#}/{totalMb.Value / 1024.0:0.#}G";
+    }
+
+    private void SetExtra(string key, string text, Color color, ref bool changed)
+    {
+        if (!_extraText.TryGetValue(key, out var old) || old != text)
+        {
+            _extraText[key] = text;
+            changed = true;
+        }
+        if (!_extraColor.TryGetValue(key, out var oldC) || oldC != color)
+        {
+            _extraColor[key] = color;
+            changed = true;
+        }
+    }
+
+    private string ExtraText(string key)
+    {
+        if (_extraText.TryGetValue(key, out var t)) return t;
+        foreach (var d in ExtraDefs) if (d.Key == key) return d.Sample == "100℃" ? "--℃" : "--/--G";
+        return "--";
+    }
+
+    private Color ExtraColor(string key)
+        => _extraColor.TryGetValue(key, out var c) ? c : Color.FromArgb(242, 246, 252);
+
+    public void NotifyConfigChanged()
+    {
+        _widthSig = "";
+        try { Invalidate(); } catch { }
+        ApplyVisibility();
+    }
+
+    private List<ExtraDef> EnabledExtras()
+    {
+        var list = new List<ExtraDef>();
+        foreach (var d in ExtraDefs) if (TaskbarItems.IsOn(_cfg, d.Key)) list.Add(d);
+        return list;
+    }
+
+    /// <summary>按当前开关计算任务栏条的完整/紧凑宽度（DIP）。</summary>
+    private (double full, double compact) ComputeDesiredWidths()
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var d in TaskbarItems.All)
+            sb.Append(d.Key).Append(TaskbarItems.IsOn(_cfg, d.Key) ? '1' : '0');
+        string sig = sb.ToString();
+        if (sig == _widthSig) return (_cachedFullDip, _cachedCompactDip);
+
+        bool tpOn = TaskbarItems.IsOn(_cfg, "cpu_gpu");
+        bool avOn = TaskbarItems.IsOn(_cfg, "load_volt");
+        bool memOn = TaskbarItems.IsOn(_cfg, "memory");
+        bool diskOn = TaskbarItems.IsOn(_cfg, "disk");
+        bool netOn = TaskbarItems.IsOn(_cfg, "net");
+        bool chartOn = TaskbarItems.IsOn(_cfg, "power_chart");
+        var extras = EnabledExtras();
+
+        bool allExistingOn = tpOn && avOn && memOn && diskOn && netOn && chartOn && extras.Count == 0;
+        if (allExistingOn)
+        {
+            _cachedCompactDip = CompactWidth;
+            _cachedFullDip = DesiredFullWidth;
+            _widthSig = sig;
+            return (_cachedFullDip, _cachedCompactDip);
+        }
+
+        double content;
+        using (var bmp = new Bitmap(1, 1))
+        using (var g = Graphics.FromImage(bmp))
+        using (var fLabel = MakeFont("Segoe UI", 10.4f, FontStyle.Bold))
+        using (var fVal = MakeFont("Segoe UI", 12f, FontStyle.Bold))
+        using (var fDiskLabel = MakeFont("Microsoft YaHei UI", 11f, FontStyle.Bold))
+        {
+            float sampleTempW = Measure(g, "100℃", fVal);
+            float samplePowerW = Measure(g, "999W", fVal);
+            float sampleAvW = Measure(g, "100% 1.39V", fVal);
+            float sampleMemW = Measure(g, "128/256G", fVal);
+            float sampleRateW = Measure(g, "999.9M", fVal);
+            float labelW = Math.Max(Measure(g, "C", fLabel), Measure(g, "G", fLabel));
+            float colonW = Measure(g, ":", fLabel);
+            float diskLabelW = Math.Max(Measure(g, "读", fDiskLabel), Measure(g, "写", fDiskLabel));
+            float arrowW = Math.Max(Measure(g, "↑", fLabel), Measure(g, "↓", fLabel));
+
+            float x = 8f;
+            bool first = true;
+            if (tpOn) { x += labelW + 1 + colonW + 2 + sampleTempW + 2 + samplePowerW; first = false; }
+            if (avOn) { if (!first) x += tpOn ? 4 : 11; x += sampleAvW; first = false; }
+            if (memOn) { if (!first) x += 11; x += sampleMemW; first = false; }
+            if (diskOn) { if (!first) x += 11; x += diskLabelW + 3 + sampleRateW; first = false; }
+            if (netOn) { if (!first) x += 11; x += arrowW + 3 + sampleRateW; first = false; }
+            if (extras.Count > 0)
+            {
+                if (!first) x += 11;
+                for (int i = 0; i < extras.Count; i += 2)
+                {
+                    if (i > 0) x += 6;
+                    float maxL = 0, maxV = 0;
+                    for (int j = i; j < Math.Min(i + 2, extras.Count); j++)
+                    {
+                        var d = extras[j];
+                        maxL = Math.Max(maxL, Measure(g, d.Label, fLabel));
+                        maxV = Math.Max(maxV, Measure(g, d.Sample, fVal));
+                    }
+                    x += maxL + 3 + maxV;
+                }
+                first = false;
+            }
+            content = Math.Ceiling(x + 8);
+        }
+
+        _cachedCompactDip = content;
+        _cachedFullDip = content + (chartOn ? 91 : 0);
+        _widthSig = sig;
+        return (_cachedFullDip, _cachedCompactDip);
+    }
+
+    /// <summary>任务栏缩略图用的总功率趋势 = CPU 功率 + GPU 功率（两路不等长时按尾部对齐）。</summary>
+    private static double[] CombinePowerTrend(double[] cpu, double[] gpu)
+    {
+        int cl = cpu?.Length ?? 0, gl = gpu?.Length ?? 0;
+        int n = Math.Max(cl, gl);
+        if (n <= 0) return Array.Empty<double>();
+        var res = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            int ci = i - (n - cl), gi = i - (n - gl);
+            double c = ci >= 0 && cpu != null ? cpu[ci] : 0;
+            double g = gi >= 0 && gpu != null ? gpu[gi] : 0;
+            res[i] = c + g;
+        }
+        return res;
+    }
+
     // ---------- GDI+ 绘制 ----------
 
     private static Font MakeFont(string family, float pixelSize, FontStyle style = FontStyle.Regular)
         => new Font(family, pixelSize, style, GraphicsUnit.Pixel);
 
-    private float DrawText(Graphics g, string text, Font font, Color color, float x, float h, StringFormat sf = null)
+    private float DrawText(Graphics g, string text, Font font, Color color, float x, float yTop, float rowH, StringFormat sf = null)
     {
         sf ??= Sf;
         var m = g.MeasureString(text, font, new PointF(0, 0), sf);
         using var br = new SolidBrush(color);
-        float y = (h - m.Height) / 2f;
+        float y = yTop + (rowH - m.Height) / 2f;
         g.DrawString(text, font, br, x, y, sf);
         return m.Width;
     }
@@ -545,74 +801,234 @@ public sealed class TaskbarStrip : Form
             g.DrawPath(pen, path);
         }
 
-        float x = 10 * s;
-        using var fTempLabel = MakeFont("Segoe UI", 11 * s, FontStyle.Bold);
-        using var fTempVal = MakeFont("Segoe UI", 15.5f * s, FontStyle.Bold);
-        using var fFanLabel = MakeFont("Microsoft YaHei UI", 10.5f * s, FontStyle.Bold);
-        using var fFanVal = MakeFont("Segoe UI", 12.5f * s, FontStyle.Bold);
-        using var fTag = MakeFont("Microsoft YaHei UI", 9 * s, FontStyle.Bold);
+        using var fLabel = MakeFont("Segoe UI", 10.4f * s, FontStyle.Bold);
+        using var fVal = MakeFont("Segoe UI", 12f * s, FontStyle.Bold);
+        using var fDiskLabel = MakeFont("Microsoft YaHei UI", 11f * s, FontStyle.Bold);
+        using var fTag = MakeFont("Microsoft YaHei UI", 9.4f * s, FontStyle.Bold);
 
-        // CPU
-        x += DrawText(g, "CPU", fTempLabel, Hex("#57A9FF"), x, h) + 4 * s;
-        x += DrawText(g, _cpuText, fTempVal, _cpuColor, x, h);
-        DrawSep(g, ref x, h, s);
-
-        // GPU
-        x += DrawText(g, "GPU", fTempLabel, Hex("#3DDC97"), x, h) + 4 * s;
-        x += DrawText(g, _gpuText, fTempVal, _gpuColor, x, h);
-        DrawSep(g, ref x, h, s);
-
-        // 右侧曲线缩略图区域
-        RectangleF thumbRect = RectangleF.Empty;
         float rightLimit = w - 8 * s;
-        if (_mode == 2)
+        bool tpOn = TaskbarItems.IsOn(_cfg, "cpu_gpu");
+        bool avOn = TaskbarItems.IsOn(_cfg, "load_volt");
+        bool memOn = TaskbarItems.IsOn(_cfg, "memory");
+        bool diskOn = TaskbarItems.IsOn(_cfg, "disk");
+        bool netOn = TaskbarItems.IsOn(_cfg, "net");
+        bool chartOn = TaskbarItems.IsOn(_cfg, "power_chart") && _mode == 2;
+        var extrasOn = EnabledExtras();
+
+        RectangleF thumbRect = RectangleF.Empty;
+        float tagW = 0, tagH = 22 * s;
+        if (chartOn)
         {
-            float tw = 108 * s, th = 28 * s;
-            thumbRect = new RectangleF(rightLimit - tw, (h - th) / 2f, tw, th);
-            rightLimit = thumbRect.X - 7 * s;
+            if (_tagVisible && !string.IsNullOrEmpty(_tagText))
+            {
+                tagW = Math.Min(104 * s, Measure(g, _tagText, fTag) + 12 * s);
+                rightLimit -= tagW + 8 * s;
+            }
+            else
+            {
+                float tw = 84 * s, th = Math.Max(24 * s, h - 6 * s);
+                thumbRect = new RectangleF(rightLimit - tw, (h - th) / 2f, tw, th);
+                rightLimit = thumbRect.X - 7 * s;
+            }
         }
 
-        // 风扇区
-        x += DrawText(g, "CPU扇", fFanLabel, Hex("#8AA4C4"), x, h) + 5 * s;
-        float tagW = 0, tagH = 16 * s;
-        if (_tagVisible && !string.IsNullOrEmpty(_tagText))
+        var clipState = g.Save();
+        g.SetClip(new RectangleF(0, 0, Math.Max(1, rightLimit), h), CombineMode.Intersect);
+
+        // 数值统一使用 fVal 字号；各列按最宽样本量出的宽度紧凑排布
+        float sampleTempW = Measure(g, "100℃", fVal);
+        float samplePowerW = Measure(g, "999W", fVal);
+        float sampleAvW = Measure(g, "100% 1.39V", fVal);
+        float sampleMemW = Measure(g, "128/256G", fVal);
+        float sampleRateW = Measure(g, "999.9M", fVal);
+        float labelW = Math.Max(Measure(g, "C", fLabel), Measure(g, "G", fLabel));
+        float colonW = Measure(g, ":", fLabel);
+        float diskLabelW = Math.Max(Measure(g, "读", fDiskLabel), Measure(g, "写", fDiskLabel));
+        float arrowW = Math.Max(Measure(g, "↑", fLabel), Measure(g, "↓", fLabel));
+
+        float x = 8 * s;
+        bool first = true;
+        float prevEnd = 0;
+        var sepXs = new List<float>();
+        void StartGroup(bool sep = true)
         {
-            tagW = Measure(g, _tagText, fTag) + 10 * s;
-            if (tagW > rightLimit - x - 4 * s) tagW = Math.Max(0, rightLimit - x - 4 * s);
-        }
-        float valAvail = rightLimit - x - (tagW > 0 ? tagW + 6 * s : 0);
-        if (valAvail > 4 * s)
-        {
-            var state = g.Save();
-            g.SetClip(new RectangleF(x, 0, valAvail, h), CombineMode.Intersect);
-            DrawText(g, _fanText, fFanVal, Hex("#EAF1FB"), x, h);
-            g.Restore(state);
-        }
-        if (tagW > 0)
-        {
-            float tx = rightLimit - tagW;
-            var tr = new RectangleF(tx, (h - tagH) / 2f, tagW, tagH);
-            using var tp = RoundRect(tr, 5 * s);
-            using var tb = new SolidBrush(_tagBg);
-            g.FillPath(tb, tp);
-            var m = g.MeasureString(_tagText, fTag, new PointF(0, 0), Sf);
-            using var fg = new SolidBrush(_tagFg);
-            g.DrawString(_tagText, fTag, fg, tx + (tagW - m.Width) / 2f, (h - m.Height) / 2f, Sf);
+            if (first) return;
+            if (sep)
+            {
+                sepXs.Add(prevEnd + 5 * s);
+                x = prevEnd + 11 * s;
+            }
         }
 
-        if (_mode == 2 && thumbRect.Width > 4)
-            DrawCurveThumb(g, thumbRect, s);
+        float col1X = 0, colonX = 0, tempX = 0, powerX = 0, col2X = 0, col3X = 0, col4X = 0, diskRateX = 0, col5X = 0, netRateX = 0;
+        if (tpOn)
+        {
+            col1X = x;
+            colonX = col1X + labelW + 1 * s;
+            tempX = colonX + colonW + 2 * s;
+            powerX = tempX + sampleTempW + 2 * s;
+            prevEnd = powerX + samplePowerW;
+            x = prevEnd;
+            first = false;
+        }
+        if (avOn)
+        {
+            if (!first)
+            {
+                if (tpOn) { x = prevEnd + 4 * s; } // 利用率电压与 CPU/GPU 同组，不画分隔线
+                else StartGroup();
+            }
+            col2X = x;
+            prevEnd = x + sampleAvW;
+            x = prevEnd;
+            first = false;
+        }
+        if (memOn)
+        {
+            StartGroup();
+            col3X = x;
+            prevEnd = x + sampleMemW;
+            x = prevEnd;
+            first = false;
+        }
+        if (diskOn)
+        {
+            StartGroup();
+            col4X = x;
+            diskRateX = x + diskLabelW + 3 * s;
+            prevEnd = diskRateX + sampleRateW;
+            x = prevEnd;
+            first = false;
+        }
+        if (netOn)
+        {
+            StartGroup();
+            col5X = x;
+            netRateX = x + arrowW + 3 * s;
+            prevEnd = netRateX + sampleRateW;
+            x = prevEnd;
+            first = false;
+        }
+
+        // 附加参数：每列上下两行
+        var extraCols = new List<(float x, float labelW, List<ExtraDef> items)>();
+        if (extrasOn.Count > 0)
+        {
+            StartGroup();
+            float ex = prevEnd + 11 * s;
+            for (int i = 0; i < extrasOn.Count; i += 2)
+            {
+                if (i > 0) ex += 6 * s;
+                float maxL = 0, maxV = 0;
+                var items = new List<ExtraDef>();
+                for (int j = i; j < Math.Min(i + 2, extrasOn.Count); j++)
+                {
+                    var d = extrasOn[j];
+                    items.Add(d);
+                    maxL = Math.Max(maxL, Measure(g, d.Label, fLabel));
+                    maxV = Math.Max(maxV, Measure(g, d.Sample, fVal));
+                }
+                extraCols.Add((ex, maxL, items));
+                ex += maxL + 3 * s + maxV;
+            }
+            prevEnd = ex;
+            first = false;
+        }
+
+        float padV = 1.5f * s;
+        float rowGap = 0.5f * s;
+        float rowH = Math.Max(10 * s, (h - padV * 2 - rowGap) / 2f);
+        float row1Top = padV;
+        float row2Top = row1Top + rowH + rowGap;
+
+        void DrawRow(float top, string label, Color labelColor, string temp, Color tempColor, string power,
+            string diskLabel, Color diskColor, string diskRate, string arrow, Color arrowColor, string netRate)
+        {
+            if (tpOn)
+            {
+                // CPU / GPU：标签 + 对齐冒号 + 温度、功率（与其余数值统一字号）
+                DrawText(g, label, fLabel, labelColor, col1X, top, rowH);
+                DrawText(g, ":", fLabel, Hex("#5D6B7E"), colonX, top, rowH);
+                DrawText(g, temp, fVal, tempColor, tempX, top, rowH);
+                DrawText(g, power, fVal, Hex("#FFD166"), powerX, top, rowH);
+            }
+            if (diskOn)
+            {
+                // 磁盘读写列（放在网速左边）
+                DrawText(g, diskLabel, fDiskLabel, diskColor, col4X, top, rowH);
+                DrawText(g, diskRate, fVal, _netColor, diskRateX, top, rowH);
+            }
+            if (netOn)
+            {
+                // 网络上传下载列
+                DrawText(g, arrow, fLabel, arrowColor, col5X, top, rowH);
+                DrawText(g, netRate, fVal, _netColor, netRateX, top, rowH);
+            }
+        }
+
+        DrawRow(row1Top, "C", Hex("#57A9FF"), _cpuTempText, _cpuColor, _cpuPowerText,
+            "读", Hex("#B48CFF"), _readText, "↑", Hex("#B48CFF"), _upText);
+        DrawRow(row2Top, "G", Hex("#3DDC97"), _gpuTempText, _gpuColor, _gpuPowerText,
+            "写", Hex("#FFB454"), _writeText, "↓", Hex("#3DDC97"), _downText);
+
+        // CPU / GPU 利用率与电压列（紧跟在温度/功率后面，同字号）
+        if (avOn)
+        {
+            DrawText(g, _cpuAvText, fVal, Hex("#8AC7FF"), col2X, row1Top, rowH);
+            DrawText(g, _gpuAvText, fVal, Hex("#7EE2B0"), col2X, row2Top, rowH);
+        }
+
+        // 内存列：上行物理内存，下行已提交内存（提交上限随系统动态变化）
+        if (memOn)
+        {
+            DrawText(g, _memPhysText, fVal, Hex("#7DD3FC"), col3X, row1Top, rowH);
+            DrawText(g, _memCommitText, fVal, Hex("#C4B5FD"), col3X, row2Top, rowH);
+        }
+
+        // 附加参数列（主板 / CPU座 / VRM / PCH / 内存 / SSD / 显存）
+        foreach (var c in extraCols)
+        {
+            for (int i = 0; i < c.items.Count; i++)
+            {
+                var d = c.items[i];
+                float top = i == 0 ? row1Top : row2Top;
+                DrawText(g, d.Label, fLabel, Hex("#7F90A8"), c.x, top, rowH);
+                DrawText(g, ExtraText(d.Key), fVal, ExtraColor(d.Key), c.x + c.labelW + 3 * s, top, rowH);
+            }
+        }
+
+        foreach (float sx in sepXs) DrawColSep(g, sx, h, s);
+
+        g.Restore(clipState);
+
+        if (_mode == 2 && chartOn)
+        {
+            if (tagW > 0)
+            {
+                float tx = w - 8 * s - tagW;
+                var tr = new RectangleF(tx, (h - tagH) / 2f, tagW, tagH);
+                using var tp = RoundRect(tr, 6 * s);
+                using var tb = new SolidBrush(_tagBg);
+                g.FillPath(tb, tp);
+                var m = g.MeasureString(_tagText, fTag, new PointF(0, 0), Sf);
+                using var fg = new SolidBrush(_tagFg);
+                g.DrawString(_tagText, fTag, fg, tx + (tagW - m.Width) / 2f, (h - m.Height) / 2f, Sf);
+            }
+            else if (thumbRect.Width > 4)
+            {
+                DrawHistoryThumb(g, thumbRect, s);
+            }
+        }
     }
 
-    private void DrawSep(Graphics g, ref float x, float h, float s)
+    private void DrawColSep(Graphics g, float x, float h, float s)
     {
-        x += 7 * s;
+        float half = Math.Max(4 * s, (h - 8 * s) / 2f);
         using var pen = new Pen(Hex("#263A52"), Math.Max(1f, s * 0.8f));
-        g.DrawLine(pen, x, (h - 16 * s) / 2f, x, (h + 16 * s) / 2f);
-        x += 1 + 7 * s;
+        g.DrawLine(pen, x, h / 2f - half, x, h / 2f + half);
     }
 
-    private void DrawCurveThumb(Graphics g, RectangleF r, float s)
+    private void DrawHistoryThumb(Graphics g, RectangleF r, float s)
     {
         using (var path = RoundRect(new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f), 5 * s))
         {
@@ -622,35 +1038,66 @@ public sealed class TaskbarStrip : Form
             g.DrawPath(pen, path);
         }
 
-        using (var fLabel = MakeFont("Microsoft YaHei UI", 8.2f * s, FontStyle.Bold))
+        Color lineCol = Hex("#FFD166");
+        using (var fLabel = MakeFont("Microsoft YaHei UI", 8.0f * s, FontStyle.Bold))
+        using (var fVal = MakeFont("Segoe UI", 8.8f * s, FontStyle.Bold))
         {
-            var c = _active ? Color.FromArgb(210, 150, 176, 210) : Color.FromArgb(140, 150, 176, 210);
-            using var br = new SolidBrush(c);
-            g.DrawString(_thumbLabel, fLabel, br, r.X + 5 * s, r.Y + 1.5f * s, Sf);
+            using var br = new SolidBrush(Color.FromArgb(190, 150, 176, 210));
+            g.DrawString("C+G 功率", fLabel, br, r.X + 5 * s, r.Y + 1.4f * s, Sf);
+            if (!string.IsNullOrEmpty(_totalPowerText) && _totalPowerText != "--W")
+            {
+                var vm = g.MeasureString(_totalPowerText, fVal, new PointF(0, 0), Sf);
+                using var vb = new SolidBrush(lineCol);
+                g.DrawString(_totalPowerText, fVal, vb, r.Right - 5 * s - vm.Width, r.Y + 0.8f * s, Sf);
+            }
         }
 
-        if (_pts == null || _pts.Count < 2) return;
-        float padL = 5 * s, padR = 5 * s, top = 13 * s, bottom = r.Height - 3 * s;
-        float MapX(double t) => r.X + padL + (float)Math.Clamp((t - 30.0) / 65.0, 0, 1) * (r.Width - padL - padR);
-        float MapY(double p) => r.Y + bottom - (float)Math.Clamp(p / 100.0, 0, 1) * (bottom - top);
+        var vals = _powerTrend;
+        if (vals == null || vals.Length < 2) return;
+        int start = Math.Max(0, vals.Length - 90);
+        int n = vals.Length - start;
+        if (n < 2) return;
+        double mn = vals[start], mx = vals[start];
+        for (int i = start + 1; i < vals.Length; i++)
+        {
+            if (vals[i] < mn) mn = vals[i];
+            if (vals[i] > mx) mx = vals[i];
+        }
+        if (mx - mn < 10)
+        {
+            double mid = (mx + mn) / 2;
+            mn = Math.Max(0, mid - 5);
+            mx = mid + 5;
+        }
+        else
+        {
+            double pad = (mx - mn) * 0.12;
+            mn = Math.Max(0, mn - pad);
+            mx += pad;
+        }
+        if (mx - mn < 0.5) { mx = mn + 1; }
 
-        var ordered = _pts.OrderBy(p => p.T).ToList();
-        var fillPts = new List<PointF>();
-        fillPts.Add(new PointF(MapX(ordered[0].T), r.Y + bottom));
-        fillPts.Add(new PointF(MapX(ordered[0].T), MapY(ordered[0].P)));
-        for (int i = 1; i < ordered.Count; i++) fillPts.Add(new PointF(MapX(ordered[i].T), MapY(ordered[i].P)));
-        fillPts.Add(new PointF(MapX(ordered[ordered.Count - 1].T), r.Y + bottom));
-        int a1 = _active ? 86 : 40, a2 = _active ? 6 : 2;
+        float padL = 5 * s, padR = 5 * s, top = 13.2f * s, bottom = r.Height - 3 * s;
+        PointF Map(int idx)
+        {
+            double v = Math.Clamp(vals[start + idx], mn, mx);
+            float px = r.X + padL + (r.Width - padL - padR) * idx / (n - 1);
+            float py = r.Y + bottom - (float)((v - mn) / (mx - mn)) * (bottom - top);
+            return new PointF(px, py);
+        }
+
+        var fillPts = new List<PointF> { new(Map(0).X, r.Y + bottom), Map(0) };
+        for (int i = 1; i < n; i++) fillPts.Add(Map(i));
+        fillPts.Add(new PointF(Map(n - 1).X, r.Y + bottom));
         using (var fill = new LinearGradientBrush(new PointF(0, r.Y + top), new PointF(0, r.Y + bottom),
-                   Color.FromArgb(a1, _accent), Color.FromArgb(a2, _accent)))
+                   Color.FromArgb(86, lineCol), Color.FromArgb(6, lineCol)))
         {
             g.FillPolygon(fill, fillPts.ToArray());
         }
 
         var linePts = new List<PointF>();
-        for (int i = 0; i < ordered.Count; i++) linePts.Add(new PointF(MapX(ordered[i].T), MapY(ordered[i].P)));
-        int sa = _active ? 255 : 130;
-        using (var pen = new Pen(Color.FromArgb(sa, _accent), Math.Max(1.2f, 1.5f * s)))
+        for (int i = 0; i < n; i++) linePts.Add(Map(i));
+        using (var pen = new Pen(lineCol, Math.Max(1.2f, 1.4f * s)))
         {
             pen.LineJoin = LineJoin.Round;
             pen.StartCap = LineCap.Round;
@@ -658,24 +1105,12 @@ public sealed class TaskbarStrip : Form
             g.DrawLines(pen, linePts.ToArray());
         }
 
-        if (_active && _temp.HasValue)
-        {
-            float tx = MapX(_temp.Value);
-            using (var guide = new Pen(Color.FromArgb(110, 255, 180, 84), Math.Max(1f, s * 0.8f)))
-            {
-                guide.DashStyle = DashStyle.Dot;
-                g.DrawLine(guide, tx, r.Y + top, tx, r.Y + bottom);
-            }
-            if (_pct.HasValue)
-            {
-                float ty = MapY(_pct.Value);
-                float dr = 2.6f * s;
-                using var dot = new SolidBrush(Color.FromArgb(255, 180, 84));
-                using var dp = new Pen(Color.FromArgb(30, 20, 8), Math.Max(1f, s));
-                g.FillEllipse(dot, tx - dr, ty - dr, dr * 2, dr * 2);
-                g.DrawEllipse(dp, tx - dr, ty - dr, dr * 2, dr * 2);
-            }
-        }
+        var last = linePts[linePts.Count - 1];
+        float dr = 2.2f * s;
+        using var dot = new SolidBrush(Color.FromArgb(255, 180, 84));
+        using var dp = new Pen(Color.FromArgb(30, 20, 8), Math.Max(1f, s));
+        g.FillEllipse(dot, last.X - dr, last.Y - dr, dr * 2, dr * 2);
+        g.DrawEllipse(dp, last.X - dr, last.Y - dr, dr * 2, dr * 2);
     }
 
     private static GraphicsPath RoundRect(RectangleF r, float radius)
@@ -719,9 +1154,9 @@ public sealed class TaskbarStrip : Form
     [DllImport("user32.dll")]
     private static extern IntPtr SetParent(IntPtr child, IntPtr parent);
     [DllImport("user32.dll")]
-    private static extern int GetWindowLong(IntPtr h, int idx);
-    [DllImport("user32.dll")]
     private static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr h, int idx);
     [DllImport("user32.dll")]
     private static extern int SetWindowLong(IntPtr h, int idx, int val);
     [DllImport("user32.dll")]
@@ -748,22 +1183,27 @@ public sealed class TaskbarStrip : Form
     private static extern bool GetMonitorInfo(IntPtr hMon, ref MONITORINFO mi);
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);
+    [DllImport("shell32.dll")]
+    private static extern int SHQueryUserNotificationState(out int state);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
 
-    private bool IsForegroundFullscreen()
+    /// <summary>前台是否为全屏应用（含无边框全屏、最大化覆盖整块显示器、D3D 独占全屏），供信息条与悬停面板共用。</summary>
+    public static bool IsForegroundFullscreen()
     {
         try
         {
             IntPtr fg = GetForegroundWindow();
-            if (fg == IntPtr.Zero || fg == _hwnd) return false;
+            if (fg == IntPtr.Zero) return false;
             GetWindowThreadProcessId(fg, out uint pid);
             if (pid == (uint)Environment.ProcessId) return false;
             var cls = new System.Text.StringBuilder(64);
             GetClassName(fg, cls, cls.Capacity);
             string c = cls.ToString();
             if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd" || c == "MultitaskingViewFrame") return false;
+            // D3D 独占全屏游戏由系统直接报告，不依赖窗口矩形
+            try { if (SHQueryUserNotificationState(out int qs) == 0 && qs == 3) return true; } catch { }
             if (!GetWindowRect(fg, out var r)) return false;
             // 以“覆盖整块显示器（含任务栏带）”判断全屏；普通最大化窗口只到工作区底边，不会误判
             IntPtr mon = MonitorFromWindow(fg, 2); // MONITOR_DEFAULTTONEAREST
@@ -775,8 +1215,9 @@ public sealed class TaskbarStrip : Form
                 else mr = new RECT { Left = 0, Top = 0, Right = GetSystemMetrics(0), Bottom = GetSystemMetrics(1) };
             }
             else mr = new RECT { Left = 0, Top = 0, Right = GetSystemMetrics(0), Bottom = GetSystemMetrics(1) };
+            // 只要覆盖整块显示器就算全屏；普通最大化窗口底边到任务栏顶边（工作区）而不是屏幕底边，不会误判。
             bool covers = r.Left <= mr.Left + 1 && r.Top <= mr.Top + 1 && r.Right >= mr.Right - 1 && r.Bottom >= mr.Bottom - 1;
-            return covers && !IsZoomed(fg);
+            return covers;
         }
         catch { return false; }
     }
@@ -793,3 +1234,4 @@ public sealed class TaskbarStrip : Form
         try { Dispose(); } catch { }
     }
 }
+

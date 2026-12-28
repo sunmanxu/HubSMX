@@ -29,7 +29,7 @@ public sealed class ChannelConfig
     public List<CurvePoint> Points { get; set; } = new();
 
     // ---- 曲线调参（借鉴 FanControl / FanCtrl）----
-    /// <summary>迟滞（°C）：升温要超过上次变化温度 + 迟滞才提速，降温要低于 - 迟滞才回落。</summary>
+    /// <summary>迟滞（℃）：升温要超过上次变化温度 + 迟滞才提速，降温要低于 - 迟滞才回落。</summary>
     public double Hysteresis { get; set; } = 2;
     /// <summary>响应时间（秒）：目标变化需持续这么久才真正改占空比。</summary>
     public double ResponseSec { get; set; } = 2;
@@ -68,6 +68,15 @@ public sealed class ChannelConfig
 public sealed class AppConfig
 {
     public bool HoverOpen { get; set; } = true;
+    /// <summary>双击任务栏数据条打开主页面；默认关闭。</summary>
+    public bool DoubleClickStripOpen { get; set; } = false;
+    /// <summary>全屏悬浮数据看板；默认关闭。</summary>
+    public bool FullscreenDashboard { get; set; } = false;
+    /// <summary>悬浮看板透明度（0.2~1.0）。</summary>
+    public double DashboardOpacity { get; set; } = 0.86;
+    /// <summary>悬浮看板上次位置；小于 0 表示默认位置（屏幕右上）。</summary>
+    public double DashboardLeft { get; set; } = -1;
+    public double DashboardTop { get; set; } = -1;
     public int HoverDelayMs { get; set; } = 160;
     public int PollMs { get; set; } = 1500;
     public bool AlarmEnabled { get; set; } = true;
@@ -77,13 +86,19 @@ public sealed class AppConfig
     public bool Expanded { get; set; } = false;
     public bool Pinned { get; set; } = false;
     public bool TrayPromoted { get; set; } = false;
-    /// <summary>嵌入任务栏的信息条（温度、转速、曲线缩略图）。</summary>
+    /// <summary>嵌入任务栏的信息条（两行 CPU/GPU、网速、读写、曲线缩略图）。</summary>
     public bool ShowTaskbarStrip { get; set; } = true;
     /// <summary>上次选择的亮度显示器 Id（多屏时记住选择）。</summary>
     public string BrightnessMonitorId { get; set; } = "";
+    /// <summary>亮度选择「全部」时，拖动滑块统一调整所有支持 DDC/CI 的显示器。</summary>
+    public bool BrightnessAll { get; set; } = false;
     /// <summary>上次写入成功的亮度百分比（部分显示器冷启动读数为 0，有记录时用作显示兜底；默认 0）。</summary>
     public int BrightnessLastPercent { get; set; } = 0;
     public string ActivePreset { get; set; } = "";
+    /// <summary>上次在单张风扇卡片里选中的风扇通道 Id。</summary>
+    public string SelectedFanId { get; set; } = "";
+    /// <summary>风扇卡片里被右键隐藏的通道 Id（可在“显示隐藏”中重新显示）。</summary>
+    public List<string> HiddenFanIds { get; set; } = new();
     /// <summary>手动拖拽后的面板高度（DIP）；0 表示自适应内容高度。</summary>
     public double WindowHeight { get; set; } = 0;
 
@@ -94,8 +109,60 @@ public sealed class AppConfig
     public string ScenePreset { get; set; } = "performance";
     /// <summary>触发场景的进程名关键词（逗号分隔，不区分大小写、忽略 .exe）。</summary>
     public string SceneProcs { get; set; } = "3dsmax,blender,unrealeditor";
+    /// <summary>用户右键隐藏的风扇卡片通道 Id；可在“展开隐藏”里恢复显示。</summary>
+    public List<string> HiddenChannels { get; set; } = new();
+    /// <summary>任务栏展示条各数值/模块开关（未写入的键使用 TaskbarItems 默认值）。</summary>
+    public Dictionary<string, bool> TaskbarItems { get; set; } = new();
 
     public Dictionary<string, ChannelConfig> Channels { get; set; } = new();
+}
+
+/// <summary>任务栏展示条可开关的数值项；顺序即设置页显示顺序（原有项在前，绿框新增项在后）。</summary>
+public sealed class TaskbarItemDef
+{
+    public string Key { get; }
+    public string Label { get; }
+    public bool DefaultOn { get; }
+    public TaskbarItemDef(string key, string label, bool defaultOn)
+    {
+        Key = key; Label = label; DefaultOn = defaultOn;
+    }
+}
+
+public static class TaskbarItems
+{
+    public static readonly TaskbarItemDef[] All =
+    {
+        // 当前任务栏展示条已有项（默认开启）
+        new("cpu_gpu", "CPU/GPU 温度功率", true),
+        new("load_volt", "CPU/GPU 利用率电压", true),
+        new("memory", "物理/提交内存", true),
+        new("disk", "磁盘读写", true),
+        new("net", "网络上下行", true),
+        new("power_chart", "C+G 功率曲线", true),
+        // 原主面板附加参数（已从主面板移入设置页，可按需添加到任务栏，默认关闭）
+        new("mb_temp", "主板温度", false),
+        new("cpu_socket_temp", "CPU 座温度", false),
+        new("vrm_temp", "VRM 温度", false),
+        new("pch_temp", "PCH 温度", false),
+        new("mem_temp", "内存温度", false),
+        new("ssd_temp", "SSD 温度", false),
+        new("vram", "显存占用", false),
+    };
+
+    public static bool IsOn(AppConfig cfg, string key)
+    {
+        if (cfg?.TaskbarItems != null && cfg.TaskbarItems.TryGetValue(key, out bool v)) return v;
+        foreach (var d in All) if (d.Key == key) return d.DefaultOn;
+        return false;
+    }
+
+    public static void Set(AppConfig cfg, string key, bool on)
+    {
+        if (cfg == null) return;
+        cfg.TaskbarItems ??= new();
+        cfg.TaskbarItems[key] = on;
+    }
 }
 
 public static class CurveMath
@@ -137,6 +204,13 @@ public static class CurveMath
         {
             p.T = Math.Clamp(p.T, 30, 95);
             p.P = Math.Clamp(p.P, 0, 100);
+        }
+        // 温度升高时占空比只能不降：前面的点不能高于后面的点，最多齐平
+        double prevP = 0;
+        foreach (var p in list)
+        {
+            if (p.P < prevP) p.P = prevP;
+            prevP = p.P;
         }
         return list;
     }
@@ -183,8 +257,9 @@ public static class TempSources
         ("mb.cpu", "主板 CPU"),
         ("mb.system", "主板系统"),
         ("mb.vrm", "VRM 供电"),
-        ("mb.pch", "主板 PCH"),
-        ("mem.dimm", "内存")
+        ("mb.pch", "PCH 温度"),
+        ("disk.max", "硬盘温度"),
+        ("mem.dimm", "内存温度")
     };
 
     public static string Label(string key)
@@ -193,12 +268,22 @@ public static class TempSources
         return key ?? "";
     }
 
+    public static bool AllowedForKind(string kind, string key)
+    {
+        if (string.IsNullOrEmpty(key)) return false;
+        if (kind == "cpu") return key == "cpu.package" || key == "cpu.max";
+        if (kind == "gpu") return key == "gpu.core" || key == "gpu.hotspot";
+        if (kind == "sys") return key == "cpu.package" || key == "cpu.max" || key == "mb.pch" || key == "disk.max" || key == "mem.dimm";
+        return true;
+    }
+
     public static string DefaultFor(string kind)
     {
         switch (kind)
         {
             case "cpu": return "cpu.package";
             case "gpu": return "gpu.core";
+            case "sys": return "cpu.package";
             default: return "mb.system";
         }
     }

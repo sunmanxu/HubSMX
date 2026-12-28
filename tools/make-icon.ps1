@@ -1,97 +1,86 @@
+# 从 Assets\hubsmx.png 重新导出 HubSMX 项目使用的多尺寸 ICO 与 64px PNG。
+# 母版来自 E:\Projects\smx-logos\HubSMX\01-flat-blue-fan\master.png。
+param(
+    [string]$Source = (Join-Path $PSScriptRoot '..\src\HubSMX\Assets\hubsmx.png')
+)
+
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
-function New-FanBitmap([int]$size) {
+$Source = (Resolve-Path -LiteralPath $Source).Path
+$outDir = Split-Path -Parent $Source
+$src = [System.Drawing.Bitmap]::FromFile($Source)
+
+function Resize-Bitmap([System.Drawing.Image]$src, [int]$size) {
     $bmp = New-Object System.Drawing.Bitmap $size, $size, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
     $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
     $g.Clear([System.Drawing.Color]::Transparent)
-
-    $s = $size / 256.0
-    $g.ScaleTransform($s, $s)
-
-    # 圆角底板
-    $bg = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $r = 54; $w = 256; $h = 256
-    $bg.AddArc(2, 2, $r, $r, 180, 90)
-    $bg.AddArc($w - $r - 2, 2, $r, $r, 270, 90)
-    $bg.AddArc($w - $r - 2, $h - $r - 2, $r, $r, 0, 90)
-    $bg.AddArc(2, $h - $r - 2, $r, $r, 90, 90)
-    $bg.CloseFigure()
-    $bgBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush ([System.Drawing.PointF]::new(0, 0)), ([System.Drawing.PointF]::new(0, 256)), ([System.Drawing.Color]::FromArgb(255, 27, 40, 60)), ([System.Drawing.Color]::FromArgb(255, 8, 12, 20))
-    $g.FillPath($bgBrush, $bg)
-    $borderPen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(255, 58, 91, 138)), 5
-    $g.DrawPath($borderPen, $bg)
-
-    # 四片扇叶
-    for ($i = 0; $i -lt 4; $i++) {
-        $state = $g.Save()
-        $g.TranslateTransform(128, 128)
-        $g.RotateTransform(45 + $i * 90)
-        $blade = New-Object System.Drawing.Drawing2D.GraphicsPath
-        $blade.AddBezier(0, -8, 46, -34, 44, -104, 0, -112)
-        $blade.AddBezier(0, -112, -34, -88, -30, -38, 0, -8)
-        $blade.CloseFigure()
-        $b1 = [System.Drawing.Color]::FromArgb(245, 122, 196, 255)
-        $b2 = [System.Drawing.Color]::FromArgb(235, 52, 120, 246)
-        $br = New-Object System.Drawing.Drawing2D.LinearGradientBrush ([System.Drawing.PointF]::new(0, -8)), ([System.Drawing.PointF]::new(0, -112)), $b1, $b2
-        $g.FillPath($br, $blade)
-        $br.Dispose(); $blade.Dispose()
-        $g.Restore($state)
-    }
-
-    # 轮毂
-    $hub = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 10, 16, 26))
-    $g.FillEllipse($hub, 128 - 34, 128 - 34, 68, 68)
-    $hubPen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(255, 122, 196, 255)), 7
-    $g.DrawEllipse($hubPen, 128 - 34, 128 - 34, 68, 68)
-    $dot = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 122, 196, 255))
-    $g.FillEllipse($dot, 128 - 10, 128 - 10, 20, 20)
-
-    $hub.Dispose(); $hubPen.Dispose(); $dot.Dispose(); $bgBrush.Dispose(); $borderPen.Dispose(); $bg.Dispose()
+    $g.DrawImage($src, 0, 0, $size, $size)
     $g.Dispose()
     return $bmp
 }
 
-$outDir = 'E:\Projects\smx-fan\src\SMXFan\Assets'
-New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+# 64px 预览/附带资源
+$b64 = Resize-Bitmap $src 64
+$b64.Save((Join-Path $outDir 'hubsmx-64.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+$b64.Dispose()
 
-$master = New-FanBitmap 256
-$master.Save((Join-Path $outDir 'smxfan.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+# 多尺寸 ICO（16–256，小尺寸用 32bpp DIB，256 用 PNG）
+$sizes = 16, 20, 24, 32, 40, 48, 64, 96, 128, 256
+$blobs = @()
+foreach ($size in $sizes) {
+    $bmp = Resize-Bitmap $src $size
+    if ($size -ge 256) {
+        $ms = New-Object System.IO.MemoryStream
+        $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+        $blobs += , $ms.ToArray(); $ms.Dispose(); $bmp.Dispose(); continue
+    }
+    $rect = New-Object System.Drawing.Rectangle 0, 0, $size, $size
+    $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $buf = New-Object byte[] ($data.Stride * $size)
+    [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $buf, 0, $buf.Length)
+    $bmp.UnlockBits($data)
 
-$sizes = 16, 24, 32, 48, 64, 128, 256
-$pngs = @()
-foreach ($sz in $sizes) {
-    $bmp = New-Object System.Drawing.Bitmap $sz, $sz, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
-    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-    $g.Clear([System.Drawing.Color]::Transparent)
-    $g.DrawImage($master, 0, 0, $sz, $sz)
-    $g.Dispose()
+    $maskRow = [math]::Floor(($size + 31) / 32) * 4
     $ms = New-Object System.IO.MemoryStream
-    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-    $pngs += , @{ size = $sz; bytes = $ms.ToArray() }
-    $ms.Dispose(); $bmp.Dispose()
-    if ($sz -eq 64) { }
+    $bw = New-Object System.IO.BinaryWriter $ms
+    $bw.Write([int]40); $bw.Write([int]$size); $bw.Write([int]($size * 2))
+    $bw.Write([uint16]1); $bw.Write([uint16]32)
+    $bw.Write([int]0); $bw.Write([int]($size * $size * 4)); $bw.Write([int]0); $bw.Write([int]0); $bw.Write([int]0); $bw.Write([int]0)
+    for ($y = $size - 1; $y -ge 0; $y--) { $bw.Write($buf, $y * $data.Stride, $size * 4) }
+    for ($y = $size - 1; $y -ge 0; $y--) {
+        for ($x = 0; $x -lt $maskRow; $x++) {
+            $b = 0
+            for ($bit = 0; $bit -lt 8; $bit++) {
+                $px = $x * 8 + $bit
+                if ($px -lt $size -and $buf[$y * $data.Stride + $px * 4 + 3] -eq 0) { $b = $b -bor (0x80 -shr $bit) }
+            }
+            $bw.Write([byte]$b)
+        }
+    }
+    $bw.Flush(); $blobs += , $ms.ToArray(); $bw.Dispose(); $ms.Dispose(); $bmp.Dispose()
 }
-$master.Save((Join-Path $outDir 'smxfan-64.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+$src.Dispose()
 
-$fs = [System.IO.File]::Create((Join-Path $outDir 'smxfan.ico'))
+$icoPath = Join-Path $outDir 'hubsmx.ico'
+$fs = [System.IO.File]::Create($icoPath)
 $bw = New-Object System.IO.BinaryWriter $fs
-$bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$pngs.Count)
-$offset = 6 + 16 * $pngs.Count
-foreach ($p in $pngs) {
-    $sz = $p.size
-    $bw.Write([byte]($(if ($sz -ge 256) { 0 } else { $sz })))
-    $bw.Write([byte]($(if ($sz -ge 256) { 0 } else { $sz })))
+$bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$sizes.Count)
+$offset = 6 + 16 * $sizes.Count
+for ($i = 0; $i -lt $sizes.Count; $i++) {
+    $s = $sizes[$i]
+    $bw.Write([byte]$(if ($s -ge 256) { 0 } else { $s }))
+    $bw.Write([byte]$(if ($s -ge 256) { 0 } else { $s }))
     $bw.Write([byte]0); $bw.Write([byte]0)
     $bw.Write([uint16]1); $bw.Write([uint16]32)
-    $bw.Write([uint32]$p.bytes.Length); $bw.Write([uint32]$offset)
-    $offset += $p.bytes.Length
+    $bw.Write([int]$blobs[$i].Length); $bw.Write([int]$offset)
+    $offset += $blobs[$i].Length
 }
-foreach ($p in $pngs) { $bw.Write($p.bytes) }
-$bw.Flush(); $bw.Dispose(); $fs.Dispose()
-Get-ChildItem $outDir | Select-Object Name, Length | Format-Table -AutoSize
+foreach ($b in $blobs) { $bw.Write($b) }
+$bw.Flush(); $bw.Dispose(); $fs.Close()
+
+Write-Output "OK  $icoPath"
+Write-Output "OK  $(Join-Path $outDir 'hubsmx-64.png')"

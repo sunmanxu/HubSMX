@@ -28,11 +28,13 @@
 
   <ItemGroup>
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+    <PackageReference Include="HidSharp" Version="2.6.4" />
   </ItemGroup>
 
   <ItemGroup>
     <Resource Include="Assets\hubsmx.png" />
     <Content Include="Assets\hubsmx.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\PresentMon.exe" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
