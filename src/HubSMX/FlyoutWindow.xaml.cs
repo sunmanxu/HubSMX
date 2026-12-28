@@ -84,10 +84,15 @@ public partial class FlyoutWindow : Window
     private bool _checkingUpdate;
 
     // ---- 显示器切换 / 每显示器 DPI 工作区（避开 WPF SystemParameters.WorkArea 的过期缓存）----
-    private readonly DispatcherTimer _dispRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(350) };
+    private readonly DispatcherTimer _dispRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private int _dispRefreshRemaining;
+    private bool _positioning;
+    private bool _repositionPending;
     private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
+    private const int MONITOR_DEFAULTTOPRIMARY = 1;
+    private const int MDT_EFFECTIVE_DPI = 0;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT { public int Left, Top, Right, Bottom; }
@@ -112,6 +117,9 @@ public partial class FlyoutWindow : Window
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr hwnd, out RECT lpRect);
@@ -188,7 +196,12 @@ public partial class FlyoutWindow : Window
 
         _dispRefreshTimer.Tick += (_, __) =>
         {
-            try { _dispRefreshTimer.Stop(); RefreshForDisplayChange(); } catch { }
+            try
+            {
+                RefreshForDisplayChange();
+                if (--_dispRefreshRemaining <= 0) _dispRefreshTimer.Stop();
+            }
+            catch { }
         };
 
         _uiTimer.Tick += (_, __) =>
@@ -216,7 +229,14 @@ public partial class FlyoutWindow : Window
         {
             try { if (IsVisible) SyncBrightnessFromHardware(); } catch { }
         };
-        SizeChanged += (_, __) => { if (IsVisible && !_userMoved && !_resizing) PositionNearTray(); };
+        SizeChanged += (_, __) =>
+        {
+            if (IsVisible && !_resizing)
+            {
+                PositionNearTray();
+                ScheduleReposition();
+            }
+        };
         Closing += OnWindowClosing;
     }
 
@@ -237,14 +257,15 @@ public partial class FlyoutWindow : Window
             UpdateLayout();
             PositionNearTray();
             Opacity = 1;
-            // 显示器切换/任务栏重建后，工作区可能稍晚才稳定，再做一次延迟校准
-            _dispRefreshTimer.Stop();
-            _dispRefreshTimer.Start();
+            ScheduleReposition();
+            // 显示器切换/任务栏重建后，工作区与 DPI 可能稍晚才稳定，做几次延迟校准
+            StartDisplayRefresh(3);
         }
         else
         {
             UpdateHeightLimits();
-            if (!_userMoved) PositionNearTray();
+            PositionNearTray();
+            ScheduleReposition();
         }
         if (activate)
         {
@@ -407,19 +428,26 @@ public partial class FlyoutWindow : Window
         catch { return 1.0; }
     }
 
-    /// <summary>实时读取主屏工作区（物理像素），不依赖 WPF 可能过期的 SystemParameters.WorkArea。</summary>
-    private static bool TryGetPrimaryWorkAreaPx(out RECT work)
+    /// <summary>实时读取主屏工作区（物理像素）和主屏 DPI；不依赖窗口当前所在屏幕或 WPF 缓存的 WorkArea。</summary>
+    private static bool TryGetPrimaryWorkAreaPx(out RECT work, out double scale)
     {
         work = default;
+        scale = 1.0;
         try
         {
             // hwnd=null + MONITOR_DEFAULTTOPRIMARY 始终返回主显示器
-            IntPtr mon = MonitorFromWindow(IntPtr.Zero, 1);
+            IntPtr mon = MonitorFromWindow(IntPtr.Zero, MONITOR_DEFAULTTOPRIMARY);
             if (mon == IntPtr.Zero) return false;
             var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
             if (!GetMonitorInfo(mon, ref mi)) return false;
             if (mi.rcWork.Right <= mi.rcWork.Left || mi.rcWork.Bottom <= mi.rcWork.Top) return false;
             work = mi.rcWork;
+            try
+            {
+                if (GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, out uint dx, out uint dy) == 0 && dx >= 96)
+                    scale = dx / 96.0;
+            }
+            catch { }
             return true;
         }
         catch { return false; }
@@ -429,9 +457,7 @@ public partial class FlyoutWindow : Window
     {
         try
         {
-            IntPtr hwnd = new WindowInteropHelper(this).Handle;
-            double scale = WindowDpiScale(hwnd);
-            if (TryGetPrimaryWorkAreaPx(out var work))
+            if (TryGetPrimaryWorkAreaPx(out var work, out double scale))
             {
                 return new Rect(
                     work.Left / scale, work.Top / scale,
@@ -448,7 +474,19 @@ public partial class FlyoutWindow : Window
         try
         {
             double workH = GetPrimaryWorkAreaDip().Height;
-            MaxHeight = Math.Max(480, workH - 24);
+            double maxH = Math.Max(120, workH - 16); // 上下各留 8 DIP，绝不超出工作区
+            if (Math.Abs(MaxHeight - maxH) > 0.5) MaxHeight = maxH;
+        }
+        catch { }
+    }
+
+    private void StartDisplayRefresh(int passes)
+    {
+        try
+        {
+            _dispRefreshRemaining = Math.Max(1, passes);
+            _dispRefreshTimer.Stop();
+            _dispRefreshTimer.Start();
         }
         catch { }
     }
@@ -458,7 +496,7 @@ public partial class FlyoutWindow : Window
         try
         {
             UpdateHeightLimits();
-            if (IsVisible && !_userMoved)
+            if (IsVisible)
             {
                 UpdateLayout();
                 PositionNearTray();
@@ -474,7 +512,12 @@ public partial class FlyoutWindow : Window
         {
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                try { RefreshForDisplayChange(); } catch { }
+                try
+                {
+                    RefreshForDisplayChange();
+                    StartDisplayRefresh(2);
+                }
+                catch { }
             }), DispatcherPriority.Loaded);
         }
         catch { }
@@ -482,42 +525,102 @@ public partial class FlyoutWindow : Window
 
     private void PositionNearTray()
     {
+        if (_positioning) return;
+        _positioning = true;
         try
         {
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
-            if (hwnd != IntPtr.Zero && TryGetPrimaryWorkAreaPx(out var work) && GetWindowRect(hwnd, out var wr))
+            if (hwnd == IntPtr.Zero) return;
+
+            if (!TryGetPrimaryWorkAreaPx(out var work, out double targetScale))
             {
-                int w = wr.Right - wr.Left;
-                int h = wr.Bottom - wr.Top;
-                if (w > 0 && h > 0)
-                {
-                    double scale = WindowDpiScale(hwnd);
-                    int margin = (int)Math.Round(8 * scale);
-                    int x = work.Right - w - margin;
-                    int y = work.Bottom - h - margin;
-                    int minX = work.Left + margin;
-                    int minY = work.Top + margin;
-                    if (x < minX) x = minX;
-                    if (y < minY) y = minY;
-                    SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                    return;
-                }
+                PositionNearTrayFallback();
+                return;
             }
+
+            double workHDip = (work.Bottom - work.Top) / targetScale;
+            double capDip = Math.Max(120, workHDip - 16);
+            if (Math.Abs(MaxHeight - capDip) > 0.5)
+            {
+                MaxHeight = capDip;
+                UpdateLayout();
+            }
+
+            double winScale = WindowDpiScale(hwnd);
+            if (winScale <= 0) winScale = targetScale;
+
+            int rectW = 0, rectH = 0;
+            if (GetWindowRect(hwnd, out var wr))
+            {
+                rectW = wr.Right - wr.Left;
+                rectH = wr.Bottom - wr.Top;
+            }
+
+            // 布局刚变化时 GetWindowRect 可能仍是旧尺寸，优先用 WPF 排好的 ActualHeight 计算贴底位置，
+            // 这样卡片变长时底边保持不动，向上生长而不是向下穿出屏幕。
+            int w = ActualWidth > 0 ? (int)Math.Ceiling(ActualWidth * winScale) : rectW;
+            int h = ActualHeight > 0 ? (int)Math.Ceiling(ActualHeight * winScale) : rectH;
+            if (w <= 0) w = (int)Math.Round(Math.Max(320, Width) * winScale);
+            if (h <= 0) h = (int)Math.Round(600 * winScale);
+
+            int margin = (int)Math.Round(8 * targetScale);
+            int availW = Math.Max(1, work.Right - work.Left - margin * 2);
+            int availH = Math.Max(1, work.Bottom - work.Top - margin * 2);
+            bool needResize = false;
+            if (w > availW) { w = availW; needResize = true; }
+            if (h > availH)
+            {
+                double capForWinDip = Math.Max(80, availH / winScale);
+                if (MaxHeight > capForWinDip + 0.5)
+                {
+                    MaxHeight = capForWinDip;
+                    UpdateLayout();
+                    h = ActualHeight > 0 ? (int)Math.Ceiling(ActualHeight * winScale) : h;
+                }
+                if (h > availH) { h = availH; needResize = true; }
+            }
+
+            int x, y;
+            if (!_userMoved)
+            {
+                x = work.Right - w - margin;
+                y = work.Bottom - h - margin;
+            }
+            else
+            {
+                x = rectW > 0 ? wr.Left : (work.Right - w - margin);
+                y = rectH > 0 ? wr.Top : (work.Bottom - h - margin);
+            }
+
+            int minX = work.Left + margin;
+            int minY = work.Top + margin;
+            int maxX = Math.Max(minX, work.Right - margin - w);
+            int maxY = Math.Max(minY, work.Bottom - margin - h);
+            x = Math.Clamp(x, minX, maxX);
+            y = Math.Clamp(y, minY, maxY);
+
+            // DPI 切换过渡期间如果 HWND 实际尺寸仍超过工作区，兜底强制夹一次，绝不让底边/顶边穿出屏幕。
+            if (rectH > availH || rectW > availW) needResize = true;
+            if (needResize && (Math.Abs(rectW - w) > 1 || Math.Abs(rectH - h) > 1))
+                SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            else
+                SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
         catch { }
+        finally { _positioning = false; }
+    }
 
-        // 兜底：老逻辑（仅在 Win32 查询失败时使用）
+    private void PositionNearTrayFallback()
+    {
         try
         {
             var wa = GetPrimaryWorkAreaDip();
+            double w = ActualWidth > 0 ? ActualWidth : Math.Max(320, Width);
             double h = ActualHeight > 0 ? ActualHeight : 600;
-            double left = wa.Right - Width - 8;
-            double bottomPad = 8;
-            double top = wa.Bottom - h - bottomPad;
-            if (top < 8) top = 8;
-            if (left < 8) left = 8;
-            Left = left;
-            Top = top;
+            double left = _userMoved ? Left : wa.Right - w - 8;
+            double top = _userMoved ? Top : wa.Bottom - h - 8;
+            Left = Math.Clamp(left, wa.Left + 8, Math.Max(wa.Left + 8, wa.Right - w - 8));
+            Top = Math.Clamp(top, wa.Top + 8, Math.Max(wa.Top + 8, wa.Bottom - h - 8));
         }
         catch { }
     }
@@ -537,6 +640,7 @@ public partial class FlyoutWindow : Window
         {
             _userMoved = true;
             try { DragMove(); } catch { }
+            PositionNearTray(); // 拖拽也只允许停在屏幕工作区内，不允许拖出屏幕
         }
     }
 
@@ -581,10 +685,34 @@ public partial class FlyoutWindow : Window
 
     private void ScheduleReposition()
     {
+        if (_repositionPending) return;
+        _repositionPending = true;
         Dispatcher.BeginInvoke(new Action(() =>
         {
-            UpdateLayout();
-            if (IsVisible && !_userMoved) PositionNearTray();
+            _repositionPending = false;
+            try
+            {
+                if (!IsVisible) return;
+                UpdateHeightLimits();
+                UpdateLayout();
+                PositionNearTray();
+            }
+            catch { }
+            // 渲染/窗口尺寸异步落地后再补一次，避免 SizeChanged 当下读到旧的 HWND 尺寸
+            try
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        if (!IsVisible) return;
+                        UpdateLayout();
+                        PositionNearTray();
+                    }
+                    catch { }
+                }), DispatcherPriority.ContextIdle);
+            }
+            catch { }
         }), DispatcherPriority.Loaded);
     }
 
@@ -1391,9 +1519,8 @@ private static string FanTabLabel(ChannelView v)
                 try
                 {
                     RefreshForDisplayChange();
-                    // Win+P / 分辨率切换后 WorkArea 与 DPI 可能延迟稳定，再补一次校准
-                    _dispRefreshTimer.Stop();
-                    _dispRefreshTimer.Start();
+                    // Win+P / 分辨率切换后 WorkArea 与 DPI 可能延迟稳定，多补几次校准
+                    StartDisplayRefresh(4);
                 }
                 catch { }
             }));
@@ -1980,6 +2107,39 @@ private static string FanTabLabel(ChannelView v)
                 Width = 5.2, Height = 0.9, RadiusX = 0.4, RadiusY = 0.4, Fill = iconBrush, Opacity = 0.75
             };
             Canvas.SetLeft(mid, 5.4); Canvas.SetTop(mid, 8.7); canvas.Children.Add(mid);
+        }
+        else if (k == "麦克风")
+        {
+            var capsule = new System.Windows.Shapes.Rectangle
+            {
+                Width = 5.6, Height = 8.4, RadiusX = 2.8, RadiusY = 2.8,
+                Stroke = iconBrush, StrokeThickness = 1.15
+            };
+            Canvas.SetLeft(capsule, 5.2); Canvas.SetTop(capsule, 1.3); canvas.Children.Add(capsule);
+            var cradle = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M3.5,7.2 L3.5,7.9 A4.5,4.5 0 0 0 12.5,7.9 L12.5,7.2"),
+                Stroke = iconBrush,
+                StrokeThickness = 1.2,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round
+            };
+            canvas.Children.Add(cradle);
+            var stem = new System.Windows.Shapes.Line
+            {
+                X1 = 8, Y1 = 12.3, X2 = 8, Y2 = 14.5,
+                Stroke = iconBrush, StrokeThickness = 1.2,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
+            };
+            canvas.Children.Add(stem);
+            var baseLine = new System.Windows.Shapes.Line
+            {
+                X1 = 5.0, Y1 = 14.5, X2 = 11.0, Y2 = 14.5,
+                Stroke = iconBrush, StrokeThickness = 1.2,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
+            };
+            canvas.Children.Add(baseLine);
         }
         else if (k == "音频")
         {

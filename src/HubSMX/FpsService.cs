@@ -48,6 +48,8 @@ public sealed class FpsService : IDisposable
     private volatile bool _want;
     private Thread _reader, _errReader;
     private FpsSnapshot _current = new();
+    private FpsSnapshot _lastGood;
+    private DateTime _lastGoodAtUtc;
 
     public FpsSnapshot Current => _current;
 
@@ -85,6 +87,8 @@ public sealed class FpsService : IDisposable
             {
                 _frames.Clear();
                 _pidNames.Clear();
+                _lastGood = null;
+                _lastGoodAtUtc = default;
             }
             var psi = new ProcessStartInfo
             {
@@ -149,6 +153,8 @@ public sealed class FpsService : IDisposable
         {
             _frames.Clear();
             _pidNames.Clear();
+            _lastGood = null;
+            _lastGoodAtUtc = default;
         }
         _current = new FpsSnapshot { Status = "未开启" };
     }
@@ -255,6 +261,8 @@ public sealed class FpsService : IDisposable
         "systemsettings.exe", "searchapp.exe", "taskmgr.exe", "presentmon.exe"
     };
 
+    private const double HoldSeconds = 2.0;
+
     private void Compute()
     {
         if (!_running) return;
@@ -288,11 +296,29 @@ public sealed class FpsService : IDisposable
                     if (score > bestScore) { bestScore = score; bestPid = kv.Key; }
                 }
                 foreach (int id in stale) { _frames.Remove(id); _pidNames.Remove(id); }
+
+                // 过场/加载/切界面时帧事件可能短暂断档：保留最近一次有效值 2 秒，避免看板瞬间闪成 "--"
+                bool canHold = _lastGood != null && (now - _lastGoodAtUtc).TotalSeconds <= HoldSeconds;
                 if (bestPid == 0)
                 {
-                    _current = new FpsSnapshot { Status = "未检测到前台帧数据", Time = DateTime.Now };
+                    if (canHold)
+                    {
+                        _current = new FpsSnapshot
+                        {
+                            Fps = _lastGood.Fps,
+                            Low1 = _lastGood.Low1,
+                            Process = _lastGood.Process,
+                            Status = "ok",
+                            Time = DateTime.Now
+                        };
+                    }
+                    else
+                    {
+                        _current = new FpsSnapshot { Status = "未检测到前台帧数据", Time = DateTime.Now };
+                    }
                     return;
                 }
+
                 var fst = _frames[bestPid];
                 List<Sample> window1 = fst.Samples.Where(s => (now - s.At).TotalSeconds <= 1.2).ToList();
                 List<Sample> window5 = fst.Samples.Where(s => (now - s.At).TotalSeconds <= 5.0).ToList();
@@ -310,14 +336,48 @@ public sealed class FpsService : IDisposable
                     if (avgWorst > 0.1) low = 1000.0 / avgWorst;
                 }
                 string pname = _pidNames.TryGetValue(bestPid, out var n2) ? n2 : "";
-                _current = new FpsSnapshot
+                bool sameProc = canHold && _lastGood != null &&
+                                string.Equals(_lastGood.Process, pname, StringComparison.OrdinalIgnoreCase);
+                if (sameProc)
                 {
-                    Fps = fps,
-                    Low1 = low,
-                    Process = pname,
-                    Status = "ok",
-                    Time = DateTime.Now
-                };
+                    if (!fps.HasValue) fps = _lastGood.Fps;
+                    if (!low.HasValue) low = _lastGood.Low1;
+                }
+                if (fps.HasValue)
+                {
+                    _lastGood = new FpsSnapshot
+                    {
+                        Fps = fps,
+                        Low1 = low,
+                        Process = pname,
+                        Status = "ok",
+                        Time = DateTime.Now
+                    };
+                    _lastGoodAtUtc = now;
+                    _current = new FpsSnapshot
+                    {
+                        Fps = fps,
+                        Low1 = low,
+                        Process = pname,
+                        Status = "ok",
+                        Time = DateTime.Now
+                    };
+                }
+                else if (sameProc)
+                {
+                    _current = new FpsSnapshot
+                    {
+                        Fps = _lastGood.Fps,
+                        Low1 = _lastGood.Low1,
+                        Process = pname,
+                        Status = "ok",
+                        Time = DateTime.Now
+                    };
+                }
+                else
+                {
+                    _current = new FpsSnapshot { Status = "等待帧数据…", Process = pname, Time = DateTime.Now };
+                }
             }
         }
         catch { }

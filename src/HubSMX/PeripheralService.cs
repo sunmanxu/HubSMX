@@ -315,6 +315,7 @@ public sealed class PeripheralService : IDisposable
             {
                 gp.Connection = BetterConnection(gp.Connection, conn);
                 if (gp.Kind == "外设" && kind != "外设") gp.Kind = kind;
+                else if (gp.Kind == "音频" && kind == "麦克风") gp.Kind = "麦克风";
             }
             gp.Nodes.Add(n);
             if (n.Battery.HasValue && (!gp.Battery.HasValue || n.Battery > gp.Battery)) gp.Battery = n.Battery;
@@ -371,7 +372,13 @@ public sealed class PeripheralService : IDisposable
         if (Regex.IsMatch(s, @"mouse|鼠标|orochi|viper|deathadder|gpw|g pro|vxe|atk|dragonfly|lamzu|pulsar|razer.*v2"))
             if (!Regex.IsMatch(s, @"keyboard|键盘|g913|g915|g512|g610|g810")) return "鼠标";
         if (Regex.IsMatch(s, @"keyboard|键盘|g913|g915|g512|g610|g810|k99|rainy75|infi75")) return "键盘";
-        if (Regex.IsMatch(s, @"headset|headphone|earphone|耳机|耳麦|airpods|microphone|麦克风|seiren|audio")) return "音频";
+        // 音频端点 InstanceId 中 {0.0.1.xxx} 为采集设备（麦克风），{0.0.0.xxx} 为播放设备；
+        // 再结合名称识别 USB 麦克风（如 Razer Seiren 等名称不含 Microphone 的设备）。
+        bool isMicName = Regex.IsMatch(s, @"microphone|麦克风|话筒|seiren|\bmic\b");
+        bool isCaptureEndpoint = cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase) &&
+                                 (n.Instance ?? "").IndexOf("{0.0.1", StringComparison.OrdinalIgnoreCase) >= 0;
+        if (isMicName || isCaptureEndpoint) return "麦克风";
+        if (Regex.IsMatch(s, @"headset|headphone|earphone|耳机|耳麦|airpods|audio")) return "音频";
         if (cls.Equals("Mouse", StringComparison.OrdinalIgnoreCase)) return "鼠标";
         if (cls.Equals("Keyboard", StringComparison.OrdinalIgnoreCase)) return "键盘";
         if (cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase)) return "音频";
@@ -792,7 +799,7 @@ public sealed class PeripheralService : IDisposable
         var pids = new HashSet<int>();
         foreach (var g in groups)
         {
-            if (g.Kind == "音频" || g.Connection == "音频") continue;
+            if (g.Kind == "音频" || g.Kind == "麦克风" || g.Connection == "音频") continue;
             foreach (var n in g.Nodes)
                 if (n.Vid == 0x1532 && n.Pid != 0) pids.Add(n.Pid);
         }

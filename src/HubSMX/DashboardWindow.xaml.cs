@@ -10,7 +10,7 @@ using Microsoft.Win32;
 namespace HubSMX;
 
 /// <summary>
-/// 全屏悬浮数据看板：无边框、置顶、不抢焦点、可拖动，透明度独立设置。
+/// 全屏悬浮数据看板：无边框、置顶、不抢焦点、固定贴顶居中，透明度独立设置。
 /// 同时接入 PresentMon 的 FPS / 1% Low，游戏（无边框全屏或窗口化）中可实时查看。
 /// </summary>
 public partial class DashboardWindow : Window
@@ -18,9 +18,10 @@ public partial class DashboardWindow : Window
     private readonly FanService _svc;
     private readonly FpsService _fps;
     private readonly AppConfig _cfg;
-    private readonly Action _save;
     private readonly Action _disable;
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(300) };
+    private readonly DispatcherTimer _dispTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private int _dispPasses;
     private bool _shown;
 
     private const int GWL_EXSTYLE = -20;
@@ -54,6 +55,9 @@ public partial class DashboardWindow : Window
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
 
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
     private Rect GetPrimaryWorkAreaDip()
     {
         try
@@ -65,10 +69,14 @@ public partial class DashboardWindow : Window
                 if (GetMonitorInfo(mon, ref mi) &&
                     mi.rcWork.Right > mi.rcWork.Left && mi.rcWork.Bottom > mi.rcWork.Top)
                 {
-                    IntPtr hwnd = new WindowInteropHelper(this).Handle;
-                    uint dpi = hwnd != IntPtr.Zero ? GetDpiForWindow(hwnd) : 96;
-                    if (dpi < 96) dpi = 96;
-                    double scale = dpi / 96.0;
+                    // 用主屏自己的 DPI 换算，不依赖悬浮窗当前所在屏幕的 DPI（Win+P 切换后可能滞后）
+                    double scale = 1.0;
+                    try
+                    {
+                        if (GetDpiForMonitor(mon, 0, out uint dx, out uint dy) == 0 && dx >= 96)
+                            scale = dx / 96.0;
+                    }
+                    catch { }
                     return new Rect(
                         mi.rcWork.Left / scale, mi.rcWork.Top / scale,
                         (mi.rcWork.Right - mi.rcWork.Left) / scale,
@@ -80,6 +88,17 @@ public partial class DashboardWindow : Window
         return SystemParameters.WorkArea;
     }
 
+    private void ScheduleDisplayRefresh(int passes)
+    {
+        try
+        {
+            _dispPasses = Math.Max(1, passes);
+            _dispTimer.Stop();
+            _dispTimer.Start();
+        }
+        catch { }
+    }
+
     private void OnDisplaySettingsChanged(object sender, EventArgs e)
     {
         try
@@ -87,6 +106,7 @@ public partial class DashboardWindow : Window
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 try { if (_shown) PositionFromConfig(); } catch { }
+                ScheduleDisplayRefresh(3);
             }), DispatcherPriority.Loaded);
         }
         catch { }
@@ -100,6 +120,7 @@ public partial class DashboardWindow : Window
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 try { if (_shown) PositionFromConfig(); } catch { }
+                ScheduleDisplayRefresh(2);
             }), DispatcherPriority.Loaded);
         }
         catch { }
@@ -110,9 +131,17 @@ public partial class DashboardWindow : Window
         _svc = svc;
         _fps = fps;
         _cfg = cfg;
-        _save = save;
         _disable = disable;
         InitializeComponent();
+
+        SizeChanged += (_, __) =>
+        {
+            try
+            {
+                if (_shown) PositionFromConfig();
+            }
+            catch { }
+        };
 
         SourceInitialized += (_, __) =>
         {
@@ -127,8 +156,21 @@ public partial class DashboardWindow : Window
         };
 
         _timer.Tick += (_, __) => UpdateData();
+        _dispTimer.Tick += (_, __) =>
+        {
+            try
+            {
+                if (_shown) PositionFromConfig();
+                if (--_dispPasses <= 0) _dispTimer.Stop();
+            }
+            catch { }
+        };
         try { SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged; } catch { }
-        Closed += (_, __) => { try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { } };
+        Closed += (_, __) =>
+        {
+            try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { }
+            try { _dispTimer.Stop(); } catch { }
+        };
     }
 
     public void SetOpacity(double value)
@@ -177,41 +219,12 @@ public partial class DashboardWindow : Window
         try
         {
             var wa = GetPrimaryWorkAreaDip();
-            double w = ActualWidth > 0 ? ActualWidth : 760;
-            double h = ActualHeight > 0 ? ActualHeight : 34;
-            double left = _cfg.DashboardLeft;
-            double top = _cfg.DashboardTop;
-            bool valid = left >= wa.Left - w + 60 &&
-                         left <= wa.Right - 60 &&
-                         top >= wa.Top - 10 &&
-                         top <= wa.Bottom - 20;
-            if (!valid)
-            {
-                left = wa.Left + Math.Max(0, (wa.Width - w) / 2);
-                top = wa.Top + 10;
-            }
-            Left = left;
-            Top = top;
+            double w = ActualWidth > 0 ? ActualWidth : (Root != null && Root.ActualWidth > 0 ? Root.ActualWidth : 920);
+            // 固定贴紧屏幕顶部并水平居中，不留空隙，也不允许被拖离顶部
+            Left = wa.Left + Math.Max(0, (wa.Width - w) / 2);
+            Top = wa.Top;
         }
         catch { }
-    }
-
-    private void Root_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ChangedButton != MouseButton.Left) return;
-        try
-        {
-            DragMove();
-        }
-        catch { }
-        try
-        {
-            _cfg.DashboardLeft = Math.Round(Left);
-            _cfg.DashboardTop = Math.Round(Top);
-            _save();
-        }
-        catch { }
-        e.Handled = true;
     }
 
     private void MenuClose_Click(object sender, RoutedEventArgs e)
