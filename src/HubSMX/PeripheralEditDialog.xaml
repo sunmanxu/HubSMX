@@ -1,0 +1,220 @@
+<Window x:Class="HubSMX.PeripheralEditDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="HubSMX 编辑外设" Width="420" SizeToContent="Height"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="False" Topmost="True" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        UseLayoutRounding="True" SnapsToDevicePixels="True"
+        FontFamily="Microsoft YaHei UI, Segoe UI" Foreground="#E9EEF6">
+
+    <Window.Resources>
+        <SolidColorBrush x:Key="PdSubB" Color="#8795A8"/>
+        <SolidColorBrush x:Key="PdDimB" Color="#5D6B7E"/>
+        <SolidColorBrush x:Key="PdLineB" Color="#223044"/>
+
+        <Style x:Key="PdCloseBtn" TargetType="Button">
+            <Setter Property="Width" Value="30"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{StaticResource PdSubB}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" CornerRadius="7" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#D63B3B"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PdGhostBtn" TargetType="Button">
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Padding" Value="14,0"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Background" Value="#18212E"/>
+            <Setter Property="Foreground" Value="{StaticResource PdSubB}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="bd" CornerRadius="9" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <Border x:Name="hov" CornerRadius="9" Background="#FFFFFF" Opacity="0" IsHitTestVisible="False"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="hov" Property="Opacity" Value="0.09"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="hov" Property="Opacity" Value="0.18"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PdPrimaryBtn" TargetType="Button">
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Padding" Value="18,0"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="#08121F"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" CornerRadius="9" Background="#57A9FF" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#76B9FF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#3E93EE"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PdChipBtn" TargetType="Button">
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Background" Value="#18212E"/>
+            <Setter Property="Foreground" Value="{StaticResource PdSubB}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="bd" CornerRadius="9" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <Border x:Name="hov" CornerRadius="9" Background="#FFFFFF" Opacity="0" IsHitTestVisible="False"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="hov" Property="Opacity" Value="0.09"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="hov" Property="Opacity" Value="0.18"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PdTextBox" TargetType="TextBox">
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="#E9EEF6"/>
+            <Setter Property="CaretBrush" Value="#57A9FF"/>
+            <Setter Property="SelectionBrush" Value="#2F6DB5"/>
+            <Setter Property="Background" Value="#131923"/>
+            <Setter Property="BorderBrush" Value="{StaticResource PdLineB}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="8,0"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="bd" CornerRadius="8" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+                                          VerticalAlignment="Center" Focusable="False"
+                                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#57A9FF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Border Margin="14" CornerRadius="16" BorderBrush="{StaticResource PdLineB}" BorderThickness="1">
+        <Border.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Color="#FA141B26" Offset="0"/>
+                <GradientStop Color="#FA0B0F15" Offset="1"/>
+            </LinearGradientBrush>
+        </Border.Background>
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="24" ShadowDepth="5" Opacity="0.55" Color="#000000"/>
+        </Border.Effect>
+
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="40"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Margin="14,0,8,0" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Image Grid.Column="0" Source="Assets/hubsmx.png" Width="20" Height="20" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
+                <TextBlock Grid.Column="1" Text="编辑外设" FontSize="12" FontWeight="SemiBold" Foreground="#B8C4D6" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                <Button Grid.Column="2" Style="{StaticResource PdCloseBtn}" Content="&#xE8BB;" ToolTip="关闭" Click="BtnClose_Click"/>
+            </Grid>
+
+            <StackPanel Grid.Row="1" Margin="18,2,18,16">
+                <Border Background="#131923" BorderBrush="{StaticResource PdLineB}" BorderThickness="1" CornerRadius="10" Padding="10,7">
+                    <StackPanel>
+                        <TextBlock Text="自动识别" FontSize="9.5" Foreground="{StaticResource PdDimB}"/>
+                        <TextBlock x:Name="TxtAutoInfo" Text="" FontSize="11" Foreground="#B7C3D4" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                </Border>
+
+                <TextBlock Text="显示名称" FontSize="11" Foreground="{StaticResource PdSubB}" Margin="0,12,0,0"/>
+                <TextBox x:Name="EdName" Style="{StaticResource PdTextBox}" Margin="0,5,0,0" MaxLength="48"/>
+                <TextBlock x:Name="TxtNameHint" Text="" FontSize="9.5" Foreground="{StaticResource PdDimB}" Margin="2,4,0,0" TextTrimming="CharacterEllipsis"/>
+
+                <TextBlock Text="类型" FontSize="11" Foreground="{StaticResource PdSubB}" Margin="0,10,0,0"/>
+                <WrapPanel x:Name="TypePanel" Orientation="Horizontal" Margin="0,6,0,0"/>
+
+                <TextBlock Text="连接方式" FontSize="11" Foreground="{StaticResource PdSubB}" Margin="0,6,0,0"/>
+                <WrapPanel x:Name="ConnPanel" Orientation="Horizontal" Margin="0,6,0,0"/>
+
+                <DockPanel Margin="0,12,0,0">
+                    <Button x:Name="BtnRestore" DockPanel.Dock="Left" Style="{StaticResource PdGhostBtn}" Content="恢复自动识别" Padding="12,0" Click="BtnRestore_Click"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Style="{StaticResource PdGhostBtn}" Content="取消" Margin="0,0,8,0" Click="BtnCancel_Click"/>
+                        <Button Style="{StaticResource PdPrimaryBtn}" Content="保存" Click="BtnSave_Click"/>
+                    </StackPanel>
+                </DockPanel>
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

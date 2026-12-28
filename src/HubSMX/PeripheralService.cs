@@ -14,12 +14,20 @@ public sealed class PeripheralInfo
 {
     public string Key = "";
     public string Name = "";
-    public string Kind = "外设";
+    public string Kind = "其他";
     public string Connection = "USB";
     public string BatteryText = "—";
     public double? Battery;
     public bool Charging;
     public string Detail = "";
+}
+
+/// <summary>用户对外设显示名称/类型/连接方式的覆盖；空字符串表示沿用自动识别。</summary>
+public sealed class PeripheralOverride
+{
+    public string Name { get; set; } = "";
+    public string Kind { get; set; } = "";
+    public string Connection { get; set; } = "";
 }
 
 public sealed class PeripheralSnapshot
@@ -80,6 +88,7 @@ public sealed class PeripheralService : IDisposable
         public string Class = "";
         public string Enumerator = "";
         public string Name = "";
+        public string RawName = "";
         public string Hwid = "";
         public int Vid, Pid;
         public double? Battery;
@@ -144,6 +153,7 @@ public sealed class PeripheralService : IDisposable
     {
         "mouse", "keyboard", "headset", "headphone", "earphone", "controller", "gamepad", "receiver",
         "无线", "接收器", "鼠标", "键盘", "耳机", "手柄", "耳麦", "麦克风", "microphone", "seiren",
+        "speaker", "扬声器",
         "razer", "logitech", "罗技", "雷蛇", "hyperx", "steelseries", "corsair", "g913", "g915",
         "gpw", "g pro", "viper", "orochi", "deathadder", "airpods", "sony", "bose", "sennheiser"
     };
@@ -181,6 +191,7 @@ public sealed class PeripheralService : IDisposable
         try { razerBats.AddRange(QueryRazerBatteries(groups)); } catch { }
 
         var result = new List<PeripheralInfo>();
+        int logiGroupCount = groups.Count(g => g.Nodes.Any(n => n.Vid == 0x046D));
 
         foreach (var g in groups)
         {
@@ -191,8 +202,11 @@ public sealed class PeripheralService : IDisposable
             int pid = g.Nodes.Count > 0 ? g.Nodes[0].Pid : 0;
             if (vid == 0x046D)
             {
-                var hb = logiBats.FirstOrDefault(b => g.Nodes.Any(nd => nd.Pid == b.Pid))
-                    ?? logiBats.FirstOrDefault(b => g.Nodes.Any(nd => nd.Pid == b.Pid || LogitechReceivers.Contains(nd.Pid)));
+                // 先按 VID/PID 精确匹配。同一接收器上挂了多个设备时会产生多个槽位电池，
+                // 无法确定槽位归属的情况下宁可显示未知，也不要把别的设备电量套过来。
+                var exact = logiBats.Where(b => g.Nodes.Any(nd => nd.Pid == b.Pid)).ToList();
+                HidBat hb = exact.Count == 1 ? exact[0] : null;
+                if (hb == null && logiBats.Count == 1 && logiGroupCount == 1) hb = logiBats[0];
                 if (hb != null && hb.Percent.HasValue)
                 {
                     bat = hb.Percent;
@@ -283,13 +297,15 @@ public sealed class PeripheralService : IDisposable
                 cls.Equals("HIDClass", StringComparison.OrdinalIgnoreCase))
                 include = true;
             else if (cls.Equals("USB", StringComparison.OrdinalIgnoreCase))
-                include = PeripheralVendorIds.Contains(n.Vid) || LooksPeripheral(n.Name) || LooksPeripheral(n.Hwid);
+                include = PeripheralVendorIds.Contains(n.Vid) || LooksPeripheral(n.RawName) || LooksPeripheral(n.Hwid);
             else if (cls.Equals("Bluetooth", StringComparison.OrdinalIgnoreCase))
-                include = !n.Name.Contains("枚举", StringComparison.OrdinalIgnoreCase) && n.Name.Length > 2;
+                include = n.RawName.Length > 2;
+            else if (cls.Equals("System", StringComparison.OrdinalIgnoreCase))
+                include = n.Battery.HasValue && IsBluetoothNode(n);
             else if (cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase))
-                include = LooksPeripheral(n.Name) && !IsGenericName(n.Name);
+                include = LooksPeripheral(n.RawName);
             if (!include) continue;
-            // 音频端点里的虚拟设备、显示器音频等不展示
+            // 音频端点里的虚拟设备、显示器音频等不展示（清理后名称仍可能残留品牌词）
             if (cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase))
             {
                 string ln = n.Name.ToLowerInvariant();
@@ -300,7 +316,7 @@ public sealed class PeripheralService : IDisposable
             string conn = DetectConnection(n);
             string kind = DetectKind(n, cls);
             bool isAudioEp = cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase);
-            string name = CleanName(n.Name, isAudioEp);
+            string name = isAudioEp ? CleanName(n.RawName, true) : n.Name;
             if (string.IsNullOrWhiteSpace(name)) continue;
 
             // 合并同名同型号（例如罗技 G913 同时出现有线节点和接收器节点）
@@ -314,7 +330,7 @@ public sealed class PeripheralService : IDisposable
             else
             {
                 gp.Connection = BetterConnection(gp.Connection, conn);
-                if (gp.Kind == "外设" && kind != "外设") gp.Kind = kind;
+                if (gp.Kind == "其他" && kind != "其他") gp.Kind = kind;
                 else if (gp.Kind == "音频" && kind == "麦克风") gp.Kind = "麦克风";
             }
             gp.Nodes.Add(n);
@@ -326,23 +342,58 @@ public sealed class PeripheralService : IDisposable
 
     private static string CleanName(string name, bool audioEndpoint = false)
     {
-        string n = (name ?? "").Trim();
-        // 去掉 Windows 音频端点前缀编号，例如 “2- Razer Seiren V3 Mini”
-        n = Regex.Replace(n, @"^\d+\s*-\s*", "").Trim();
+        string raw = (name ?? "").Trim();
+        string n = Regex.Replace(raw, @"^\d+\s*-\s*", "").Trim();
+
         if (audioEndpoint)
         {
+            // 蓝牙耳机/麦克风通常显示为 “Headphones (WH-1000XM5 Stereo)”、
+            // “Headset (WH-1000XM5 Hands-Free AG Audio)” 或 “耳机 (XX 立体声)”。
+            // 把括号里的真实型号提出来，并去掉 Stereo / Hands-Free AG Audio 等协议后缀，
+            // 这样音频端点、Bluetooth 节点和 System 电量节点才能合并成同一个设备。
             var m = Regex.Match(n, @"\(([^)]+)\)");
-            if (m.Success && LooksPeripheral(m.Groups[1].Value))
-                return Regex.Replace(m.Groups[1].Value, @"^\d+\s*-\s*", "").Trim();
+            if (m.Success)
+            {
+                string inside = StripBtSuffix(Regex.Replace(m.Groups[1].Value.Trim(), @"^\d+\s*-\s*", "").Trim());
+                string before = n.Substring(0, m.Index).Trim();
+                bool genericPrefix = string.IsNullOrWhiteSpace(before) ||
+                    Regex.IsMatch(before, @"^(headphones?|headset|earphones?|earbuds?|speakers?|microphone|麦克风|耳机|耳麦|扬声器|headset\s+earphone|headset\s+handsfree|hands[- ]?free|communications?|通信|立体声|stereo)$", RegexOptions.IgnoreCase);
+                if (genericPrefix && !string.IsNullOrWhiteSpace(inside)) return inside;
+            }
             string ln = n.ToLowerInvariant();
             if (ln == "microphone" || ln == "microphone array" || ln == "headphones" || ln == "headset" ||
                 ln == "speakers" || ln == "speaker" || ln == "line in" || ln == "stereo mix" ||
                 ln.StartsWith("microphone ") || ln.StartsWith("headphones ") || ln.StartsWith("speakers "))
                 return "";
         }
+
         int idx = n.IndexOf(" (", StringComparison.Ordinal);
         if (idx > 3) n = n.Substring(0, idx).Trim();
+        return StripBtSuffix(n);
+    }
+
+    private static string StripBtSuffix(string s)
+    {
+        string n = (s ?? "").Trim();
+        for (int i = 0; i < 4; i++)
+        {
+            string prev = n;
+            n = Regex.Replace(n,
+                @"\s*[-–—]?\s*(Hands[- ]?Free(\s+AG)?(\s+Audio)?|AG\s*Audio|Stereo|Mono|Headphones?|Headset|Earphones?|Earbuds?|Bluetooth|BT)\s*$",
+                "", RegexOptions.IgnoreCase).Trim();
+            n = Regex.Replace(n, @"\s*[-–—]?\s*(立体声|免提|蓝牙|耳机|耳麦)\s*$", "").Trim();
+            n = Regex.Replace(n,
+                @"\s*\((Hands[- ]?Free(\s+AG)?(\s+Audio)?|AG\s*Audio|Stereo|Mono|Headphones?|Headset|Bluetooth|立体声|免提|蓝牙|耳机|耳麦)\)\s*$",
+                "", RegexOptions.IgnoreCase).Trim();
+            if (n == prev) break;
+        }
         return n;
+    }
+
+    private static bool IsBluetoothNode(PnpNode n)
+    {
+        string s = ((n.Enumerator ?? "") + " " + (n.Instance ?? "") + " " + (n.Hwid ?? "") + " " + (n.RawName ?? "") + " " + (n.Name ?? "")).ToLowerInvariant();
+        return s.Contains("bth") || s.Contains("bluetooth") || s.Contains("蓝牙");
     }
 
     private static string BetterConnection(string a, string b)
@@ -353,7 +404,7 @@ public sealed class PeripheralService : IDisposable
 
     private static string DetectConnection(PnpNode n)
     {
-        string all = ((n.Instance ?? "") + " " + (n.Hwid ?? "") + " " + (n.Name ?? "") + " " + (n.Enumerator ?? "")).ToLowerInvariant();
+        string all = ((n.Instance ?? "") + " " + (n.Hwid ?? "") + " " + (n.Name ?? "") + " " + (n.RawName ?? "") + " " + (n.Enumerator ?? "")).ToLowerInvariant();
         if (n.Enumerator.StartsWith("BTH", StringComparison.OrdinalIgnoreCase) ||
             n.Class.Equals("Bluetooth", StringComparison.OrdinalIgnoreCase) ||
             all.Contains("bthenum") || all.Contains("bthle") || all.Contains("bluetooth"))
@@ -368,7 +419,7 @@ public sealed class PeripheralService : IDisposable
 
     private static string DetectKind(PnpNode n, string cls)
     {
-        string s = ((n.Name ?? "") + " " + (n.Hwid ?? "")).ToLowerInvariant();
+        string s = ((n.RawName ?? "") + " " + (n.Name ?? "") + " " + (n.Hwid ?? "")).ToLowerInvariant();
         if (Regex.IsMatch(s, @"mouse|鼠标|orochi|viper|deathadder|gpw|g pro|vxe|atk|dragonfly|lamzu|pulsar|razer.*v2"))
             if (!Regex.IsMatch(s, @"keyboard|键盘|g913|g915|g512|g610|g810")) return "鼠标";
         if (Regex.IsMatch(s, @"keyboard|键盘|g913|g915|g512|g610|g810|k99|rainy75|infi75")) return "键盘";
@@ -378,11 +429,11 @@ public sealed class PeripheralService : IDisposable
         bool isCaptureEndpoint = cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase) &&
                                  (n.Instance ?? "").IndexOf("{0.0.1", StringComparison.OrdinalIgnoreCase) >= 0;
         if (isMicName || isCaptureEndpoint) return "麦克风";
-        if (Regex.IsMatch(s, @"headset|headphone|earphone|耳机|耳麦|airpods|audio")) return "音频";
+        // 只有名称明确是耳机/耳麦时才标成音频；泛泛的 Audio / 未知音频端点归“其他”，避免误猜成耳机。
+        if (Regex.IsMatch(s, @"headset|headphone|earphone|耳机|耳麦|airpods|speaker|扬声器")) return "音频";
         if (cls.Equals("Mouse", StringComparison.OrdinalIgnoreCase)) return "鼠标";
         if (cls.Equals("Keyboard", StringComparison.OrdinalIgnoreCase)) return "键盘";
-        if (cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase)) return "音频";
-        return "外设";
+        return "其他";
     }
 
     // ====================== SetupAPI PnP ======================
@@ -491,21 +542,34 @@ public sealed class PeripheralService : IDisposable
                 if (!SetupDiGetDeviceInstanceId(set, ref did, sb, sb.Capacity, out _)) continue;
                 string instance = sb.ToString();
                 string cls = GetRegString(set, ref did, 0x07);
+                bool isSystemClass = cls.Equals("System", StringComparison.OrdinalIgnoreCase);
                 if (cls != "Mouse" && cls != "Keyboard" && cls != "HIDClass" && cls != "USB" &&
-                    cls != "Bluetooth" && cls != "AudioEndpoint") continue;
-
-                string friendly = GetRegString(set, ref did, 0x0C);
-                string desc = GetRegString(set, ref did, 0x00);
-                string name = !string.IsNullOrWhiteSpace(friendly) ? friendly : desc;
-                if (string.IsNullOrWhiteSpace(name) || IsGenericName(name)) continue;
+                    cls != "Bluetooth" && cls != "AudioEndpoint" && !isSystemClass) continue;
 
                 string hwid = GetRegString(set, ref did, 0x01);
                 string enumerator = GetRegString(set, ref did, 0x16);
                 if (string.IsNullOrEmpty(enumerator))
                     enumerator = instance.Split('\\')[0];
+                string btProbe = ((instance ?? "") + " " + (hwid ?? "") + " " + (enumerator ?? "")).ToLowerInvariant();
+                bool btNode = btProbe.Contains("bth") || btProbe.Contains("bluetooth") || btProbe.Contains("蓝牙");
+                // System 类里确实有蓝牙耳机的电量节点（如 “WH-1000XM5 Hands-Free AG”），
+                // 但同时也包含大量无关系统设备；只处理蓝牙相关节点。
+                if (isSystemClass && !btNode) continue;
+
+                double? battery = GetBatteryProp(set, ref did);
+                if (isSystemClass && !battery.HasValue) continue;
+
+                string friendly = GetRegString(set, ref did, 0x0C);
+                string desc = GetRegString(set, ref did, 0x00);
+                string rawName = !string.IsNullOrWhiteSpace(friendly) ? friendly : desc;
+                if (string.IsNullOrWhiteSpace(rawName)) continue;
+
+                // 先清理协议后缀/括号里的型号，再判断是不是通用名称；
+                // 否则像 “Headset (WH-1000XM5 Hands-Free AG Audio)” 会因为包含 Hands-Free 被误过滤。
+                string name = CleanName(rawName, cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase));
+                if (string.IsNullOrWhiteSpace(name) || IsGenericName(name)) continue;
 
                 ParseVidPid(hwid + " " + instance, out int vid, out int pid);
-                double? battery = GetBatteryProp(set, ref did);
 
                 list.Add(new PnpNode
                 {
@@ -513,6 +577,7 @@ public sealed class PeripheralService : IDisposable
                     Class = cls,
                     Enumerator = enumerator,
                     Name = name,
+                    RawName = rawName,
                     Hwid = hwid,
                     Vid = vid,
                     Pid = pid,
@@ -784,9 +849,11 @@ public sealed class PeripheralService : IDisposable
         if (resp.Length - off < 90) return false;
         if (resp[off] != 0x02) return false; // 0x02 = OK，0x01 忙碌，0x04 超时 / 无响应
         if (resp[off + 6] != 0x07 || resp[off + 7] != cmdId) return false;
-        int level = resp[off + 9];
-        if (level < 0 || level > 100) return false;
-        pct = level;
+        // 雷蛇 GET_BATTERY_LEVEL 返回的是 0~255 的原始电量等级，不是 0~100 百分比。
+        // 需要按 Synapse 的显示口径换算成百分比（向下取整），否则 58 会直接显示成 58%，实际约 22%。
+        int rawLevel = resp[off + 9];
+        if (rawLevel < 0 || rawLevel > 255) return false;
+        pct = Math.Floor(rawLevel * 100.0 / 255.0);
         charging = resp[off + 8] == 0x01;
         return true;
     }
@@ -872,12 +939,19 @@ public sealed class PeripheralService : IDisposable
                 if (XInputGetState(i, out _) != 0) continue;
                 XInputGetBatteryInformation(i, 0, out var bat);
                 if (bat.BatteryType == 0) continue;
-                double? pct = null;
                 bool wired = bat.BatteryType == 1;
-                if (!wired)
+                // XInput 只给低/中/满三档，没有真实百分比；不再编造 5/30/65/100 这种假数值。
+                double? pct = null;
+                string batteryText;
+                if (wired) batteryText = "有线供电";
+                else batteryText = bat.BatteryLevel switch
                 {
-                    pct = bat.BatteryLevel switch { 0 => 5, 1 => 30, 2 => 65, 3 => 100, _ => (double?)null };
-                }
+                    0 => "电量未知",
+                    1 => "低电量",
+                    2 => "中电量",
+                    3 => "满电",
+                    _ => "电量未知"
+                };
                 list.Add(new PeripheralInfo
                 {
                     Key = "xinput:" + i,
@@ -885,7 +959,7 @@ public sealed class PeripheralService : IDisposable
                     Kind = "手柄",
                     Connection = wired ? "USB" : "无线",
                     Battery = pct,
-                    BatteryText = pct.HasValue ? $"{pct.Value:0}%" : "有线供电"
+                    BatteryText = batteryText
                 });
             }
         }

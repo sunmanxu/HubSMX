@@ -55,7 +55,7 @@ public sealed class SmxApp : IDisposable
                 string cpu = s.CpuTemp.HasValue ? $"{s.CpuTemp.Value:0}℃" : "--";
                 string gpu = s.GpuTemp.HasValue ? $"{s.GpuTemp.Value:0}℃" : "--";
                 // 提示文字只用变化很慢的温度 + 模式标识（不再塞每 1.5 秒都变的 RPM），避免托盘提示被反复刷新
-                string mode = s.BoostActive ? " · 全速加速" : s.SceneActive ? " · 性能模式" : "";
+                string mode = s.BoostActive ? " · 全速加速" : "";
                 _tray.SetTooltip($"CPU {cpu} · GPU {gpu}{mode}");
                 _strip.Update(s, _svc);
             }

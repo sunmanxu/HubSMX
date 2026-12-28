@@ -105,8 +105,6 @@ public sealed class SensorSnapshot
     public string ActivePreset;
     public bool CsvLogging;
 
-    public bool SceneActive;
-    public string SceneText;
     public bool BoostActive;
     public int BoostRemainingSec;
 }
@@ -357,17 +355,6 @@ public sealed class FanService : IDisposable
     private Dictionary<string, ChannelConfig> _boostSnap;
     private string _boostPrevPreset = "";
     private DateTime? _boostUntil;
-
-    // 场景自动（渲染/高负载）
-    private bool _sceneActive;
-    private string _sceneName = "";
-    private string _scenePrevPreset = "";
-    private Dictionary<string, ChannelConfig> _sceneSnap;
-    private bool _sceneSuppressed;
-    private DateTime? _highSince;
-    private DateTime? _quietSince;
-    private bool _procPresent;
-    private DateTime _lastProcCheck = DateTime.MinValue;
 
     public event Action<string> AlarmTriggered;
     public event Action<SensorSnapshot> SnapshotReady;
@@ -949,9 +936,6 @@ public sealed class FanService : IDisposable
         // 加速到期自动恢复
         if (_boostUntil.HasValue && now >= _boostUntil.Value) CancelBoostCore();
 
-        // 场景自动（渲染 / 高负载）
-        EvaluateScene(snap, now);
-
         bool forceAll = _alarmActive;
         bool boost = BoostActive;
 
@@ -1176,8 +1160,6 @@ public sealed class FanService : IDisposable
 
         snap.ActivePreset = _cfg.ActivePreset;
         snap.CsvLogging = _cfg.LogCsv;
-        snap.SceneActive = _sceneActive;
-        snap.SceneText = _sceneActive ? _sceneName : "";
         snap.BoostActive = boost;
         snap.BoostRemainingSec = BoostRemainingSec;
 
@@ -1337,102 +1319,6 @@ public sealed class FanService : IDisposable
         }
     }
 
-    // ---------- 场景自动 ----------
-
-    private bool DetectSceneProcess()
-    {
-        var tokens = (_cfg.SceneProcs ?? "")
-            .Split(new[] { ',', ';', '，', '；', ' ' }, StringSplitOptions.RemoveEmptyEntries)
-            .Select(t => t.Trim().Replace(".exe", "", StringComparison.OrdinalIgnoreCase))
-            .Where(t => t.Length > 0)
-            .ToList();
-        if (tokens.Count == 0) return false;
-        try
-        {
-            foreach (var p in Process.GetProcesses())
-            {
-                try
-                {
-                    string n = p.ProcessName;
-                    if (tokens.Any(tok => n.Contains(tok, StringComparison.OrdinalIgnoreCase)))
-                        return true;
-                }
-                catch { }
-                finally { p.Dispose(); }
-            }
-        }
-        catch { }
-        return false;
-    }
-
-    private void EvaluateScene(SensorSnapshot snap, DateTime now)
-    {
-        // 进程检测每 ~4.5 秒一次即可
-        if (_cfg.SceneAuto && (now - _lastProcCheck).TotalSeconds >= 3.0)
-        {
-            _lastProcCheck = now;
-            _procPresent = DetectSceneProcess();
-        }
-        bool highCpu = snap.CpuLoad.HasValue && snap.CpuLoad.Value >= 85;
-        bool highGpu = snap.GpuLoad.HasValue && snap.GpuLoad.Value >= 90;
-        if (highCpu || highGpu)
-        {
-            if (!_highSince.HasValue) _highSince = now;
-        }
-        else _highSince = null;
-        bool sustained = _highSince.HasValue && (now - _highSince.Value).TotalSeconds >= 12;
-        bool trigger = _cfg.SceneAuto && (_procPresent || sustained);
-
-        if (trigger) _quietSince = null;
-        else if (!_quietSince.HasValue) _quietSince = now;
-
-        if (_sceneActive)
-        {
-            if (!_cfg.SceneAuto) { ExitScene(); return; }
-            if (!trigger && _quietSince.HasValue && (now - _quietSince.Value).TotalSeconds >= 20) ExitScene();
-            return;
-        }
-
-        if (!trigger) { _sceneSuppressed = false; return; }
-        if (_sceneSuppressed || BoostActive || _alarmActive) return;
-
-        // 进入场景：保存现场 → 套用场景预设
-        _sceneSnap = CloneChannels();
-        _scenePrevPreset = _cfg.ActivePreset;
-        _sceneName = _procPresent ? "渲染软件运行中" : "持续高负载";
-        ApplyPresetCore(_cfg.ScenePreset);
-        _sceneActive = true;
-        foreach (var ch in _channels) { ch.OutPwm = null; ch.HasPending = false; }
-    }
-
-    private void ExitScene()
-    {
-        if (!_sceneActive) return;
-        _sceneActive = false;
-        _sceneName = "";
-        if (_sceneSnap != null)
-        {
-            RestoreChannels(_sceneSnap);
-            _sceneSnap = null;
-            _cfg.ActivePreset = _scenePrevPreset;
-            foreach (var ch in _channels) { ch.OutPwm = null; ch.HasPending = false; }
-        }
-    }
-
-    /// <summary>用户在自动场景生效期间手动操作，保留用户操作并不再被本次场景覆盖。</summary>
-    public void CancelSceneOverride()
-    {
-        if (_sceneActive)
-        {
-            _sceneActive = false;
-            _sceneName = "";
-            _sceneSnap = null;
-        }
-        if (_cfg.SceneAuto) _sceneSuppressed = true;
-    }
-
-    public bool SceneActive => _sceneActive;
-
     // ---------- 通道快照 ----------
 
     private Dictionary<string, ChannelConfig> CloneChannels()
@@ -1488,8 +1374,6 @@ public sealed class FanService : IDisposable
                 topDiskReadProcess = s.TopDiskReadProcess,
                 topDiskWriteProcess = s.TopDiskWriteProcess,
                 alarm = s.AlarmActive,
-                scene = s.SceneActive,
-                sceneText = s.SceneText,
                 boost = s.BoostActive,
                 boostRemainingSec = s.BoostRemainingSec,
                 preset = s.ActivePreset,
@@ -1573,7 +1457,6 @@ public sealed class FanService : IDisposable
 
     public void RestoreAllAuto()
     {
-        CancelSceneOverride();
         if (_boostUntil.HasValue) { _boostUntil = null; _boostSnap = null; _boostPrevPreset = ""; }
         foreach (var ch in _channels)
         {
@@ -1590,7 +1473,6 @@ public sealed class FanService : IDisposable
 
     public void ApplyPreset(string key)
     {
-        CancelSceneOverride();
         if (_boostUntil.HasValue)
         {
             // 手动点预设 = 退出加速，直接应用新预设（不恢复旧快照）

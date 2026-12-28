@@ -338,7 +338,7 @@
                     </Border>
 
                     <!-- 外设自动识别：名称 / 连接方式 / 电量 -->
-                    <Border Grid.Row="7" Style="{StaticResource CardBorder}" Padding="10,6,10,6" Margin="0,8,0,0">
+                    <Border x:Name="PeriphCard" Grid.Row="7" Style="{StaticResource CardBorder}" Padding="10,6,10,6" Margin="0,8,0,0">
                         <StackPanel>
                             <DockPanel>
                                 <TextBlock x:Name="TxtPeriphSummary" DockPanel.Dock="Right" Text="正在识别外设…" FontSize="9.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center"/>
@@ -415,6 +415,14 @@
                                 </DockPanel>
                                 <Border Height="1" Background="{StaticResource LineB}"/>
                                 <DockPanel Height="42">
+                                    <Button x:Name="SetPeriph" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="开" Click="SetPeriph_Click"/>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="显示外设卡片" FontSize="12"/>
+                                        <TextBlock Text="关闭后主面板隐藏外设区域；行尾图标可自定义名称/类型/连接" FontSize="9.5" Foreground="{StaticResource DimB}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                                <Border Height="1" Background="{StaticResource LineB}"/>
+                                <DockPanel Height="42">
                                     <Button x:Name="SetFullDash" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="关" Click="SetFullDash_Click"/>
                                     <StackPanel VerticalAlignment="Center">
                                         <TextBlock Text="全屏悬浮数据看板" FontSize="12"/>
@@ -457,14 +465,6 @@
                                     </DockPanel>
                                     <local:PwmSlider x:Name="SlGpuLimit" Height="26" Min="60" Max="98" Value="85" Margin="0,2,0,0"/>
                                 </StackPanel>
-                                <Border Height="1" Background="{StaticResource LineB}"/>
-                                <DockPanel Height="38">
-                                    <Button x:Name="SetScene" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="关" Click="SetScene_Click"/>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="渲染/高负载时自动切性能模式" FontSize="12"/>
-                                        <TextBlock Text="检测到 3dsMax 等渲染软件，或 CPU/GPU 持续满载 12 秒" FontSize="9.5" Foreground="{StaticResource DimB}"/>
-                                    </StackPanel>
-                                </DockPanel>
                                 <Border Height="1" Background="{StaticResource LineB}"/>
                                 <DockPanel Height="40">
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">

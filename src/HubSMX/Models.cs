@@ -101,18 +101,14 @@ public sealed class AppConfig
     public List<string> HiddenFanIds { get; set; } = new();
     /// <summary>手动拖拽后的面板高度（DIP）；0 表示自适应内容高度。</summary>
     public double WindowHeight { get; set; } = 0;
-
-    // ---- 场景自动化 ----
-    /// <summary>渲染/高负载时自动切性能模式，结束后恢复原来的通道设置。</summary>
-    public bool SceneAuto { get; set; } = false;
-    /// <summary>场景触发时套用的预设：quiet / balanced / performance / full。</summary>
-    public string ScenePreset { get; set; } = "performance";
-    /// <summary>触发场景的进程名关键词（逗号分隔，不区分大小写、忽略 .exe）。</summary>
-    public string SceneProcs { get; set; } = "3dsmax,blender,unrealeditor";
     /// <summary>用户右键隐藏的风扇卡片通道 Id；可在“展开隐藏”里恢复显示。</summary>
     public List<string> HiddenChannels { get; set; } = new();
     /// <summary>任务栏展示条各数值/模块开关（未写入的键使用 TaskbarItems 默认值）。</summary>
     public Dictionary<string, bool> TaskbarItems { get; set; } = new();
+    /// <summary>是否在主面板显示外设卡片；默认开启。</summary>
+    public bool ShowPeripheralCard { get; set; } = true;
+    /// <summary>用户自定义的外设显示名称/类型/连接方式，按设备 Key 保存；只覆盖显示，不影响电量查询。</summary>
+    public Dictionary<string, PeripheralOverride> PeripheralOverrides { get; set; } = new();
 
     public Dictionary<string, ChannelConfig> Channels { get; set; } = new();
 }

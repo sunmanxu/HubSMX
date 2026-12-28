@@ -570,11 +570,6 @@ public sealed class TaskbarStrip : Form
                 tag = $"全速 {m}:{sec:00}"; tagVis = true;
                 tagBg = Hex("#33F0A23C"); tagFg = Hex("#FFD9A6");
             }
-            else if (s.SceneActive)
-            {
-                tag = "性能场景"; tagVis = true;
-                tagBg = Hex("#3357A9FF"); tagFg = Hex("#BBDCFF");
-            }
             if (tagVis != _tagVisible || tag != _tagText) { _tagVisible = tagVis; _tagText = tag; changed = true; }
             if (tagBg != _tagBg) { _tagBg = tagBg; changed = true; }
             if (tagFg != _tagFg) { _tagFg = tagFg; changed = true; }

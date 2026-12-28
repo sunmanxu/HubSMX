@@ -809,7 +809,6 @@ public partial class FlyoutWindow : Window
             StatusDot.Fill = s.AlarmActive ? UiPalette.Warn : UiPalette.Ok;
             string st = $"驱动正常 · {_cfg.PollMs / 1000.0:0.#}s 刷新";
             if (s.AlarmActive) st += " · 高温保护中";
-            if (s.SceneActive) st += " · 场景:" + s.SceneText;
             if (_cfg.LogCsv) st += " · 记录中";
             TxtStatus.Text = st;
         }
@@ -1300,7 +1299,6 @@ private static string FanTabLabel(ChannelView v)
     private void OnModeClicked(string id, FanMode mode)
     {
         if (string.IsNullOrEmpty(id)) return;
-        _svc.CancelSceneOverride();
         var cc = _svc.GetConfig(id);
         cc.Mode = mode == FanMode.Manual ? FanMode.Curve : mode;
         if (cc.Mode == FanMode.Curve)
@@ -1845,6 +1843,8 @@ private static string FanTabLabel(ChannelView v)
     {
         StyleToggle(SetHover, _cfg.HoverOpen);
         StyleToggle(SetDblClickStrip, _cfg.DoubleClickStripOpen);
+        StyleToggle(SetPeriph, _cfg.ShowPeripheralCard);
+        PeriphCard.Visibility = _cfg.ShowPeripheralCard ? Visibility.Visible : Visibility.Collapsed;
         StyleToggle(SetFullDash, _cfg.FullscreenDashboard);
         TxtDashOpacity.Text = $"{Math.Clamp(_cfg.DashboardOpacity, 0.2, 1.0) * 100:0}%";
         var dashVis = _cfg.FullscreenDashboard ? Visibility.Visible : Visibility.Collapsed;
@@ -1854,7 +1854,6 @@ private static string FanTabLabel(ChannelView v)
         StyleToggle(SetStrip, _cfg.ShowTaskbarStrip);
         StyleToggle(SetAlarm, _cfg.AlarmEnabled);
         StyleToggle(SetCsv, _cfg.LogCsv);
-        StyleToggle(SetScene, _cfg.SceneAuto);
         StyleToggle(SetAutoStart, Autostart.IsEnabled());
         StyleToggle(SetTrayPromote, _cfg.TrayPromoted);
         TxtCpuLimit.Text = $"{_cfg.CpuLimit:0}℃";
@@ -1968,6 +1967,15 @@ private static string FanTabLabel(ChannelView v)
         SyncSettingsUi();
     }
 
+    private void SetPeriph_Click(object sender, RoutedEventArgs e)
+    {
+        _cfg.ShowPeripheralCard = !_cfg.ShowPeripheralCard;
+        _save();
+        SyncSettingsUi();
+        UpdatePeripheralUi(true);
+        ScheduleReposition();
+    }
+
     private void SetFullDash_Click(object sender, RoutedEventArgs e)
     {
         _cfg.FullscreenDashboard = !_cfg.FullscreenDashboard;
@@ -2009,37 +2017,63 @@ private static string FanTabLabel(ChannelView v)
 
     private void UpdatePeripheralUi(bool force = false)
     {
+        if (!force && _periph != null)
+        {
+            try { if (_periph.Current?.Time == _lastPeriphUiTime) return; } catch { }
+        }
+        bool showCard = _cfg?.ShowPeripheralCard ?? true;
+        if (PeriphCard != null)
+            PeriphCard.Visibility = showCard ? Visibility.Visible : Visibility.Collapsed;
+        if (!showCard)
+        {
+            try { _lastPeriphUiTime = _periph?.Current?.Time ?? _lastPeriphUiTime; } catch { }
+            return;
+        }
         if (_periph == null) return;
         PeripheralSnapshot p;
         try { p = _periph.Current; } catch { return; }
         if (p == null) return;
-        if (!force && p.Time == _lastPeriphUiTime) return;
         _lastPeriphUiTime = p.Time;
 
         TxtPeriphSummary.Text = p.Summary;
         PeriphList.Children.Clear();
         if (p.Devices == null || p.Devices.Count == 0) return;
 
+        _cfg.PeripheralOverrides ??= new();
         Brush subBrush = new SolidColorBrush(Color.FromRgb(0x87, 0x95, 0xA8));
         Brush dimBrush = new SolidColorBrush(Color.FromRgb(0x5D, 0x6B, 0x7E));
         Brush nameBrush = new SolidColorBrush(Color.FromRgb(0xE9, 0xEE, 0xF6));
         foreach (var d in p.Devices)
         {
-            var row = new Grid { Height = 24, ToolTip = $"{d.Name} · {d.Connection} · {d.BatteryText}" };
+            PeripheralOverride ov = null;
+            if (!string.IsNullOrEmpty(d.Key)) _cfg.PeripheralOverrides.TryGetValue(d.Key, out ov);
+            string dispName = ov != null && !string.IsNullOrWhiteSpace(ov.Name) ? ov.Name.Trim() : (string.IsNullOrWhiteSpace(d.Name) ? "外设" : d.Name);
+            string dispKind = ov != null && !string.IsNullOrWhiteSpace(ov.Kind) ? ov.Kind.Trim() : (string.IsNullOrWhiteSpace(d.Kind) ? "其他" : d.Kind);
+            if (dispKind == "外设") dispKind = "其他";
+            string dispConn = ov != null && !string.IsNullOrWhiteSpace(ov.Connection) ? ov.Connection.Trim() : (d.Connection ?? "");
+            bool customized = ov != null &&
+                ((!string.IsNullOrWhiteSpace(ov.Name) && !string.Equals(ov.Name.Trim(), d.Name, StringComparison.Ordinal)) ||
+                 (!string.IsNullOrWhiteSpace(ov.Kind) && !string.Equals(ov.Kind.Trim(), d.Kind, StringComparison.Ordinal)) ||
+                 (!string.IsNullOrWhiteSpace(ov.Connection) && !string.Equals(ov.Connection.Trim(), d.Connection, StringComparison.Ordinal)));
+
+            string tip = $"{dispName} · {dispKind} · {dispConn} · {d.BatteryText}";
+            if (customized) tip += $"\n自动识别：{d.Name} · {d.Kind} · {d.Connection}";
+            var row = new Grid { Height = 24, ToolTip = tip };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(52) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(74) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
 
             var kindPanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            kindPanel.Children.Add(CreatePeripheralKindIcon(d.Kind));
+            kindPanel.Children.Add(CreatePeripheralKindIcon(dispKind));
             var kind = new TextBlock
             {
-                Text = d.Kind ?? "外设",
+                Text = dispKind,
                 FontSize = 9.5,
                 Foreground = dimBrush,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -2051,17 +2085,17 @@ private static string FanTabLabel(ChannelView v)
 
             var name = new TextBlock
             {
-                Text = d.Name ?? "外设",
+                Text = dispName,
                 FontSize = 11,
                 Foreground = nameBrush,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 0, 6, 0)
+                Margin = new Thickness(0, 0, 4, 0)
             };
             Grid.SetColumn(name, 1);
             row.Children.Add(name);
 
-            Brush connBrush = d.Connection switch
+            Brush connBrush = dispConn switch
             {
                 "2.4G" => new SolidColorBrush(Color.FromRgb(0x57, 0xA9, 0xFF)),
                 "蓝牙" => new SolidColorBrush(Color.FromRgb(0x4F, 0xC3, 0xF7)),
@@ -2070,7 +2104,7 @@ private static string FanTabLabel(ChannelView v)
             };
             var conn = new TextBlock
             {
-                Text = d.Connection ?? "",
+                Text = dispConn,
                 FontSize = 10,
                 Foreground = connBrush,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -2097,8 +2131,62 @@ private static string FanTabLabel(ChannelView v)
             Grid.SetColumn(bat, 3);
             row.Children.Add(bat);
 
+            var edit = new Button
+            {
+                Content = "\uE70F",
+                Style = (Style)FindResource("IconBtn"),
+                Width = 22,
+                Height = 22,
+                FontSize = 10,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Tag = d,
+                ToolTip = "编辑外设（名称 / 类型 / 连接方式）"
+            };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(edit, "BtnPeriphEdit");
+            edit.Click += PeriphEdit_Click;
+            Grid.SetColumn(edit, 4);
+            row.Children.Add(edit);
+
             PeriphList.Children.Add(row);
         }
+    }
+
+    private void PeriphEdit_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not PeripheralInfo d) return;
+        string key = d.Key ?? "";
+        _cfg.PeripheralOverrides ??= new();
+        _cfg.PeripheralOverrides.TryGetValue(key, out var ov);
+        var dlg = new PeripheralEditDialog(d, ov) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        if (dlg.RestoreDefaultRequested)
+        {
+            _cfg.PeripheralOverrides.Remove(key);
+        }
+        else
+        {
+            string newName = (dlg.EditedName ?? "").Trim();
+            string newKind = (dlg.EditedKind ?? "").Trim();
+            string newConn = (dlg.EditedConnection ?? "").Trim();
+            bool sameAsAuto =
+                (newName.Length == 0 || string.Equals(newName, d.Name, StringComparison.Ordinal)) &&
+                (newKind.Length == 0 || string.Equals(newKind, d.Kind, StringComparison.Ordinal)) &&
+                (newConn.Length == 0 || string.Equals(newConn, d.Connection, StringComparison.Ordinal));
+            if (sameAsAuto) _cfg.PeripheralOverrides.Remove(key);
+            else
+            {
+                _cfg.PeripheralOverrides[key] = new PeripheralOverride
+                {
+                    Name = newName.Length == 0 || string.Equals(newName, d.Name, StringComparison.Ordinal) ? "" : newName,
+                    Kind = newKind.Length == 0 || string.Equals(newKind, d.Kind, StringComparison.Ordinal) ? "" : newKind,
+                    Connection = newConn.Length == 0 || string.Equals(newConn, d.Connection, StringComparison.Ordinal) ? "" : newConn
+                };
+            }
+        }
+        _save();
+        UpdatePeripheralUi(true);
+        ScheduleReposition();
     }
 
     private static FrameworkElement CreatePeripheralKindIcon(string kind)
@@ -2245,17 +2333,7 @@ private static string FanTabLabel(ChannelView v)
         SyncSettingsUi();
     }
 
-    private void SetScene_Click(object sender, RoutedEventArgs e)
-    {
-        _cfg.SceneAuto = !_cfg.SceneAuto;
-        _save();
-        _svc.Kick();
-        SyncSettingsUi();
-        Notify?.Invoke("HubSMX 自动场景", _cfg.SceneAuto
-            ? "已开启：检测到 3dsMax 等渲染软件或持续高负载 12 秒后自动切性能模式，结束后恢复原设置。"
-            : "已关闭渲染自动模式。");
-    }
-
+    
     private void SetAutoStart_Click(object sender, RoutedEventArgs e)
     {
         bool cur = Autostart.IsEnabled();
@@ -2402,7 +2480,6 @@ private static string FanTabLabel(ChannelView v)
 
     private void OnCurveDragged(string id, ChannelUi ui)
     {
-        _svc.CancelSceneOverride();
         var cc = _svc.GetConfig(id);
         cc.Mode = FanMode.Curve;
         // CurveGraph 改的就是 cc.Points 里的点：拖动/加点/删点/输入后立即生效、立即保存
@@ -2417,7 +2494,6 @@ private static string FanTabLabel(ChannelView v)
 
     private void OnCurveSourceChanged(string id, string key)
     {
-        _svc.CancelSceneOverride();
         var cc = _svc.GetConfig(id);
         cc.TempSource = key;
         cc.Mode = FanMode.Curve;
@@ -2430,7 +2506,6 @@ private static string FanTabLabel(ChannelView v)
 
     private void OnCurveTemplateClicked(string id, ChannelUi ui, string key)
     {
-        _svc.CancelSceneOverride();
         var cc = _svc.GetConfig(id);
         cc.Points = CurvePresets.Get(key);
         cc.Mode = FanMode.Curve;
