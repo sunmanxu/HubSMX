@@ -170,11 +170,29 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Image Grid.Column="0" Source="Assets/hubsmx.png" Width="22" Height="22" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
-                    <TextBlock Text="HubSMX" FontSize="12.5" FontWeight="SemiBold" Foreground="#E9EEF6" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="TxtVersion" Text="v1.0.0" FontSize="10" Foreground="{StaticResource DimB}" Margin="6,2,0,0" VerticalAlignment="Center"/>
-                </StackPanel>
+                <Button x:Name="BtnRepo" Grid.Column="0" Grid.ColumnSpan="2" HorizontalAlignment="Left" VerticalAlignment="Center"
+                        Background="Transparent" BorderThickness="0" Padding="0" Focusable="False" Cursor="Hand"
+                        ToolTip="打开 GitHub 仓库" Click="BtnRepo_Click">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="repoBd" Background="Transparent" CornerRadius="7" Padding="3,2">
+                                <ContentPresenter/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="repoBd" Property="Background" Value="#172233"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Image Source="Assets/hubsmx.png" Width="22" Height="22" VerticalAlignment="Center" RenderOptions.BitmapScalingMode="HighQuality"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                            <TextBlock Text="HubSMX" FontSize="12.5" FontWeight="SemiBold" Foreground="#E9EEF6" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TxtVersion" Text="v1.0.1" FontSize="10" Foreground="{StaticResource DimB}" Margin="6,2,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Background="Transparent">
                     <Button x:Name="BtnPin" Style="{StaticResource IconBtn}" ToolTip="固定面板（鼠标移开后不收起）" Click="BtnPin_Click">
                         <TextBlock Text="&#xE718;" FontFamily="Segoe MDL2 Assets" FontSize="12"
@@ -374,7 +392,7 @@
                 </Grid>
 
                 <!-- 设置页 -->
-                <Border x:Name="PageSettings" Visibility="Collapsed" Background="#0B0E13" CornerRadius="0,0,15,15" Padding="14,6,14,12">
+                <Border x:Name="PageSettings" Visibility="Collapsed" Background="Transparent" CornerRadius="0" Padding="14,2,14,12">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="*"/>
@@ -382,8 +400,6 @@
                         </Grid.RowDefinitions>
                         <ScrollViewer x:Name="ScrollSettings" Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Stretch" PanningMode="VerticalOnly" Focusable="False">
                     <StackPanel>
-                        <TextBlock Text="设置" FontSize="14" FontWeight="SemiBold" Margin="2,0,0,10"/>
-
                         <Border Style="{StaticResource CardBorder}" Padding="12,4">
                             <StackPanel>
                                 <DockPanel Height="38">
@@ -494,6 +510,7 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                                     <Border Width="26" Height="26" CornerRadius="8" Background="#1A2A40" VerticalAlignment="Center" Margin="0,0,9,0">
@@ -504,7 +521,8 @@
                                         <TextBlock x:Name="TxtUpdateStatus" Text="启动时自动检查更新" FontSize="9.5" Foreground="{StaticResource DimB}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" MaxWidth="268"/>
                                     </StackPanel>
                                 </StackPanel>
-                                <Button x:Name="BtnCheckUpdate" Grid.Column="1" Style="{StaticResource ChipBtn}" Content="检查更新" Height="28" Padding="12,0" VerticalAlignment="Center" Click="BtnCheckUpdate_Click"/>
+                                <TextBlock x:Name="TxtDownloadCount" Grid.Column="1" Text="下载 -- 次" FontSize="10" Foreground="{StaticResource SubB}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <Button x:Name="BtnCheckUpdate" Grid.Column="2" Style="{StaticResource ChipBtn}" Content="检查更新" Height="28" Padding="12,0" VerticalAlignment="Center" Click="BtnCheckUpdate_Click"/>
                             </Grid>
                         </Border>
                     </StackPanel>

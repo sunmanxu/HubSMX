@@ -1,6 +1,8 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -219,7 +221,7 @@ public partial class DashboardWindow : Window
         try
         {
             var wa = GetPrimaryWorkAreaDip();
-            double w = ActualWidth > 0 ? ActualWidth : (Root != null && Root.ActualWidth > 0 ? Root.ActualWidth : 920);
+            double w = ActualWidth > 0 ? ActualWidth : (Root != null && Root.ActualWidth > 0 ? Root.ActualWidth : 560);
             // 固定贴紧屏幕顶部并水平居中，不留空隙，也不允许被拖离顶部
             Left = wa.Left + Math.Max(0, (wa.Width - w) / 2);
             Top = wa.Top;
@@ -232,8 +234,27 @@ public partial class DashboardWindow : Window
         try { _disable(); } catch { }
     }
 
+    private static readonly Brush ValueBrush = Frozen(0xDC, 0xE5, 0xF2);
+    private static readonly Brush PowerBrush = Frozen(0xFF, 0xD1, 0x66);
+
+    private static Brush Frozen(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
     private static string T(double? v) => v.HasValue ? $"{v.Value:0}℃" : "--℃";
     private static string W(double? v) => v.HasValue ? $"{v.Value:0}W" : "--W";
+
+    /// <summary>CPU/GPU 单行：温度、频率灰白，瓦数与任务栏信息条统一为黄色。</summary>
+    private static void SetPowerLine(TextBlock target, string temp, string power, string clock)
+    {
+        target.Inlines.Clear();
+        target.Inlines.Add(new Run(temp + " ") { Foreground = ValueBrush });
+        target.Inlines.Add(new Run(power + " ") { Foreground = PowerBrush });
+        target.Inlines.Add(new Run(clock) { Foreground = ValueBrush });
+    }
 
     public void UpdateData()
     {
@@ -243,10 +264,19 @@ public partial class DashboardWindow : Window
             var s = _svc.Latest;
             if (s != null && s.Ready)
             {
-                TxtCpu.Text = s.CpuTemp.HasValue || s.CpuPower.HasValue
-                    ? $"{T(s.CpuTemp)}  {W(s.CpuPower)}  {(s.CpuClockMhz.HasValue ? $"{s.CpuClockMhz.Value / 1000.0:0.##}GHz" : "--GHz")}"
-                    : "--℃  --W  --GHz";
-                TxtGpu.Text = $"{T(s.GpuTemp)}  {W(s.GpuPower)}";
+                if (s.CpuTemp.HasValue || s.CpuPower.HasValue)
+                {
+                    SetPowerLine(TxtCpu, T(s.CpuTemp), W(s.CpuPower),
+                        s.CpuClockMhz.HasValue ? $"{s.CpuClockMhz.Value / 1000.0:0.##}GHz" : "--GHz");
+                }
+                else SetPowerLine(TxtCpu, "--℃", "--W", "--GHz");
+
+                if (s.GpuTemp.HasValue || s.GpuPower.HasValue || s.GpuClockMhz.HasValue)
+                {
+                    SetPowerLine(TxtGpu, T(s.GpuTemp), W(s.GpuPower),
+                        s.GpuClockMhz.HasValue ? $"{s.GpuClockMhz.Value / 1000.0:0.##}GHz" : "--GHz");
+                }
+                else SetPowerLine(TxtGpu, "--℃", "--W", "--GHz");
 
                 if (s.MemUsedGB.HasValue && s.MemTotalGB.HasValue && s.MemTotalGB.Value > 0)
                 {
@@ -259,30 +289,34 @@ public partial class DashboardWindow : Window
                     TxtVram.Text = $"{s.GpuVramUsedMb.Value / 1024.0:0.0}/{s.GpuVramTotalMb.Value / 1024.0:0.0}G";
                 else TxtVram.Text = "--";
 
-                TxtDisk.Text = $"读 {RateFormat.Compact(s.DiskReadBps ?? 0)} 写 {RateFormat.Compact(s.DiskWriteBps ?? 0)}";
-                TxtNet.Text = $"↑ {RateFormat.Compact(s.NetUpBps ?? 0)}  ↓ {RateFormat.Compact(s.NetDownBps ?? 0)}";
+                TxtDiskRead.Text = RateFormat.Compact(s.DiskReadBps ?? 0);
+                TxtDiskWrite.Text = RateFormat.Compact(s.DiskWriteBps ?? 0);
+                TxtNetUp.Text = RateFormat.Compact(s.NetUpBps ?? 0);
+                TxtNetDown.Text = RateFormat.Compact(s.NetDownBps ?? 0);
             }
             else
             {
-                TxtCpu.Text = "--℃  --W  --GHz";
-                TxtGpu.Text = "--℃  --W";
+                SetPowerLine(TxtCpu, "--℃", "--W", "--GHz");
+                SetPowerLine(TxtGpu, "--℃", "--W", "--GHz");
                 TxtMem.Text = "--";
                 TxtVram.Text = "--";
-                TxtDisk.Text = "读 -- 写 --";
-                TxtNet.Text = "↑ --  ↓ --";
+                TxtDiskRead.Text = "--";
+                TxtDiskWrite.Text = "--";
+                TxtNetUp.Text = "--";
+                TxtNetDown.Text = "--";
             }
 
             var f = _fps.Current;
             if (f.Fps.HasValue)
             {
-                TxtFps.Text = $"FPS {f.Fps.Value:0}";
-                TxtLow.Text = f.Low1.HasValue ? $"· 1% LOW {f.Low1.Value:0}" : "· 1% LOW --";
+                TxtFps.Text = $"{f.Fps.Value:0}";
+                TxtLow.Text = f.Low1.HasValue ? $"{f.Low1.Value:0}" : "--";
                 TxtFps.ToolTip = string.IsNullOrEmpty(f.Process) ? "实时帧率" : "当前帧率来源：" + f.Process;
             }
             else
             {
-                TxtFps.Text = "FPS --";
-                TxtLow.Text = "· 1% LOW --";
+                TxtFps.Text = "--";
+                TxtLow.Text = "--";
                 TxtFps.ToolTip = string.IsNullOrEmpty(f.Status) ? "未检测到游戏帧" : f.Status;
             }
         }

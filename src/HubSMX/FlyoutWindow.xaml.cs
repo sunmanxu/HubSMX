@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -147,6 +148,17 @@ public partial class FlyoutWindow : Window
         {
             TxtVersion.Text = "v" + UpdateService.CurrentVersion;
             TxtUpdateStatus.Text = $"当前 v{UpdateService.CurrentVersion} · 启动时自动检查更新";
+        }
+        catch { }
+
+        try
+        {
+            UpdateService.Checked += OnUpdateChecked;
+            Closed += (_, __) =>
+            {
+                try { UpdateService.Checked -= OnUpdateChecked; } catch { }
+            };
+            ApplyDownloadCount(UpdateService.LastResult);
         }
         catch { }
 
@@ -743,8 +755,8 @@ public partial class FlyoutWindow : Window
         SetTempTile(s.GpuTemp, TxtGpuTemp, SparkGpu, s.GpuTempHistory);
         TxtGpuSub.Text = JoinLines(
             s.GpuLoad.HasValue ? $"负载 {s.GpuLoad.Value:0}%" : null,
-            s.GpuHotspot.HasValue ? $"热点 {s.GpuHotspot.Value:0}℃" : null,
-            s.GpuPower.HasValue ? $"{s.GpuPower.Value:0} W" : null);
+            s.GpuPower.HasValue ? $"{s.GpuPower.Value:0} W" : null,
+            s.GpuClockMhz.HasValue ? $"{s.GpuClockMhz.Value / 1000.0:0.##} GHz" : null);
 
         // 主面板上的副传感器行已移到设置页“附加参数”区域，可按开关添加到任务栏
         if (PageSettings.Visibility == Visibility.Visible) UpdateTaskbarItemValues(s);
@@ -1376,6 +1388,36 @@ private static string FanTabLabel(ChannelView v)
             }
             catch { }
         }
+    }
+
+    private void OnUpdateChecked(UpdateCheckResult r)
+    {
+        try
+        {
+            if (Dispatcher.CheckAccess()) ApplyDownloadCount(r);
+            else Dispatcher.BeginInvoke(new Action(() => ApplyDownloadCount(r)));
+        }
+        catch { }
+    }
+
+    private void ApplyDownloadCount(UpdateCheckResult r)
+    {
+        try
+        {
+            if (TxtDownloadCount == null) return;
+            if (r != null && r.DownloadCount >= 0)
+                TxtDownloadCount.Text = $"下载 {r.DownloadCount:N0} 次";
+        }
+        catch { }
+    }
+
+    private void BtnRepo_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(UpdateService.RepoUrl) { UseShellExecute = true });
+        }
+        catch { }
     }
 
     private void BtnExit_Click(object sender, RoutedEventArgs e) => _exit();

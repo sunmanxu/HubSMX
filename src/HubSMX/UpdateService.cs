@@ -17,6 +17,7 @@ public sealed class UpdateCheckResult
     public string ReleaseNotes = "";
     public string ReleaseUrl = "";
     public string DownloadUrl = "";
+    public long DownloadCount = -1;
     public string Error = "";
 }
 
@@ -24,6 +25,20 @@ public static class UpdateService
 {
     private const string DefaultApiUrl = "https://api.github.com/repos/sunmanxu/HubSMX/releases/latest";
     public const string ReleasesPageUrl = "https://github.com/sunmanxu/HubSMX/releases";
+    public const string RepoUrl = "https://github.com/sunmanxu/HubSMX";
+
+    /// <summary>最近一次检查结果，供设置页直接复用。</summary>
+    public static UpdateCheckResult LastResult { get; private set; }
+
+    /// <summary>每次更新检查完成时触发（可能在后台线程）。</summary>
+    public static event Action<UpdateCheckResult> Checked;
+
+    private static UpdateCheckResult Done(UpdateCheckResult result)
+    {
+        LastResult = result;
+        try { Checked?.Invoke(result); } catch { }
+        return result;
+    }
 
     public static string CurrentVersion
     {
@@ -32,9 +47,9 @@ public static class UpdateService
             try
             {
                 var v = typeof(UpdateService).Assembly.GetName().Version;
-                return v != null ? v.ToString(3) : "1.0.0";
+                return v != null ? v.ToString(3) : "1.0.1";
             }
-            catch { return "1.0.0"; }
+            catch { return "1.0.1"; }
         }
     }
 
@@ -57,7 +72,7 @@ public static class UpdateService
                 // 仓库还没有发布过 Release，视为当前已是最新版
                 result.Success = true;
                 result.UpdateAvailable = false;
-                return result;
+                return Done(result);
             }
             resp.EnsureSuccessStatusCode();
             string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -76,6 +91,8 @@ public static class UpdateService
             string html = root.TryGetProperty("html_url", out var h) && h.ValueKind == JsonValueKind.String
                 ? h.GetString() : "";
             string download = html;
+            long totalDownloads = 0;
+            bool hasDownloadCount = false;
             if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
             {
                 foreach (var a in assetsEl.EnumerateArray())
@@ -86,11 +103,16 @@ public static class UpdateService
                             ? an.GetString() : "";
                         string assetUrl = a.TryGetProperty("browser_download_url", out var au) && au.ValueKind == JsonValueKind.String
                             ? au.GetString() : "";
+                        if (a.TryGetProperty("download_count", out var dc) && dc.TryGetInt64(out long count))
+                        {
+                            totalDownloads += Math.Max(0, count);
+                            hasDownloadCount = true;
+                        }
                         if (!string.IsNullOrEmpty(assetUrl) && name != null &&
-                            name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                            name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
+                            download == html)
                         {
                             download = assetUrl;
-                            break;
                         }
                     }
                     catch { }
@@ -103,18 +125,19 @@ public static class UpdateService
             result.ReleaseNotes = (body ?? "").Trim();
             result.ReleaseUrl = string.IsNullOrEmpty(html) ? ReleasesPageUrl : html;
             result.DownloadUrl = string.IsNullOrEmpty(download) ? result.ReleaseUrl : download;
+            result.DownloadCount = hasDownloadCount ? totalDownloads : -1;
             result.UpdateAvailable = CompareVersions(latest, current) > 0;
-            return result;
+            return Done(result);
         }
         catch (OperationCanceledException)
         {
             result.Error = "请求超时，请检查网络";
-            return result;
+            return Done(result);
         }
         catch (Exception ex)
         {
             result.Error = ex.Message;
-            return result;
+            return Done(result);
         }
     }
 
