@@ -43,6 +43,7 @@ public partial class FlyoutWindow : Window
     private readonly Action _save;
     private readonly Action _exit;
     private readonly DispatcherTimer _uiTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    private readonly DispatcherTimer _trimTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     private SensorSnapshot _lastRenderedSnapshot;
     private readonly DispatcherTimer _hideTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
     private DispatcherTimer _hoverShowTimer;
@@ -81,6 +82,8 @@ public partial class FlyoutWindow : Window
     private PeripheralService _periph;
     private FpsService _fps;
     private DashboardWindow _dashboard;
+
+    public bool HasVisibleOverlay => IsVisible || (_dashboard != null && _dashboard.IsVisible);
     private DateTime _lastPeriphUiTime = DateTime.MinValue;
     private bool _checkingUpdate;
 
@@ -234,6 +237,12 @@ public partial class FlyoutWindow : Window
             catch { }
         };
         _hideTimer.Tick += OnHideTimerTick;
+        _trimTimer.Tick += (_, __) =>
+        {
+            _trimTimer.Stop();
+            try { if (!IsVisible && (_dashboard == null || !_dashboard.IsVisible)) MemoryTrim.TrimNow(); }
+            catch { }
+        };
         MouseEnter += (_, __) => { _isInside = true; _lastInside = DateTime.Now; };
         MouseLeave += (_, __) => { _isInside = false; _lastInside = DateTime.Now; };
         Deactivated += (_, __) => { if (!_cfg.Pinned) _lastInside = DateTime.Now; };
@@ -286,6 +295,7 @@ public partial class FlyoutWindow : Window
         }
         _lastInside = DateTime.Now;
         _graceUntil = DateTime.Now.AddMilliseconds(activate ? 1600 : 500);
+        _trimTimer.Stop();
         RefreshFromLatest(true);
         UpdatePeripheralUi();
         _uiTimer.Start();
@@ -304,6 +314,8 @@ public partial class FlyoutWindow : Window
         _hideTimer.Stop();
         _userMoved = false;
         Hide();
+        _trimTimer.Stop();
+        _trimTimer.Start();
     }
 
     public void CloseForExit()

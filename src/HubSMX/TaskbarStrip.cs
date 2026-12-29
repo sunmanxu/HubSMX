@@ -22,9 +22,9 @@ namespace HubSMX;
 public sealed class TaskbarStrip : Form
 {
     /// <summary>完整模式（带总功率走势缩略图）的固定宽度（DIP）。</summary>
-    public const double DesiredFullWidth = 468;
+    public const double DesiredFullWidth = 450;
     /// <summary>紧凑模式隐藏走势缩略图，只保留数值列，左右按内容紧凑收拢。</summary>
-    public const double CompactWidth = 380;
+    public const double CompactWidth = 362;
 
     private const uint WS_EX_TOOLWINDOW = 0x00000080;
     private const uint WS_EX_LAYERED = 0x00080000;
@@ -106,6 +106,17 @@ public sealed class TaskbarStrip : Form
     private Color _tagBg = Color.FromArgb(0x33, 0xD6, 0x5C, 0x5C);
     private Color _tagFg = Color.FromArgb(0xFF, 0xD2, 0xD2);
     private Color _taskbarBg = Color.FromArgb(0x20, 0x20, 0x20);
+
+    // 任务栏扫描复用缓冲，避免每秒重建整条任务栏位图/字节数组造成 GC 堆膨胀
+    private Bitmap _scanBmp;
+    private Graphics _scanG;
+    private byte[] _scanBuf;
+    private int[] _scanSamples;
+    private int _scanW, _scanH;
+    private readonly int[] _bucketCount = new int[4096];
+    private readonly int[] _bucketR = new int[4096];
+    private readonly int[] _bucketG = new int[4096];
+    private readonly int[] _bucketB = new int[4096];
 
     public bool IsDocked => !_forceOff && _cfg.ShowTaskbarStrip && _shown;
 
@@ -411,43 +422,64 @@ public sealed class TaskbarStrip : Form
             int height = tb.Bottom - tb.Top;
             if (width < 64 || height < 16) return -1;
 
-            using var bmp = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            using (var g = Graphics.FromImage(bmp))
+            if (_scanBmp == null || _scanW != width || _scanH != height)
             {
-                g.CopyFromScreen(tb.Left, tb.Top, 0, 0, new Size(width, height));
+                _scanG?.Dispose();
+                _scanBmp?.Dispose();
+                _scanBmp = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                _scanG = Graphics.FromImage(_scanBmp);
+                _scanW = width; _scanH = height;
+                _scanBuf = null;
+                _scanSamples = null;
             }
-            var data = bmp.LockBits(new Rectangle(0, 0, width, height),
+            _scanG.CopyFromScreen(tb.Left, tb.Top, 0, 0, new Size(width, height));
+
+            var data = _scanBmp.LockBits(new Rectangle(0, 0, width, height),
                 System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
             try
             {
                 int stride = data.Stride;
-                byte[] buf = new byte[stride * height];
-                Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+                int bufLen = stride * height;
+                if (_scanBuf == null || _scanBuf.Length != bufLen) _scanBuf = new byte[bufLen];
+                Marshal.Copy(data.Scan0, _scanBuf, 0, bufLen);
 
-                var samples = new List<int>(width / 4 * height / 4 + 16);
-                var buckets = new Dictionary<int, int[]>();
+                int sampleCap = ((width + 3) / 4 + 1) * (((height + 3) / 4) + 2);
+                if (_scanSamples == null || _scanSamples.Length < sampleCap) _scanSamples = new int[sampleCap];
+                Array.Clear(_bucketCount, 0, _bucketCount.Length);
+                int sampleCount = 0;
+                int maxBucket = -1;
                 for (int x = 0; x < width; x += 4)
                 {
                     for (int y = 6; y < height - 6; y += 4)
                     {
                         int i = y * stride + x * 4;
-                        int b = buf[i], g2 = buf[i + 1], r2 = buf[i + 2];
+                        int b = _scanBuf[i], g2 = _scanBuf[i + 1], r2 = _scanBuf[i + 2];
                         int lum = (b * 29 + g2 * 150 + r2 * 77) >> 8;
-                        samples.Add(lum);
+                        _scanSamples[sampleCount++] = lum;
                         int q = ((r2 >> 4) << 8) | ((g2 >> 4) << 4) | (b >> 4);
-                        if (!buckets.TryGetValue(q, out var acc)) { acc = new int[4]; buckets[q] = acc; }
-                        acc[0]++; acc[1] += r2; acc[2] += g2; acc[3] += b;
+                        if (_bucketCount[q] == 0)
+                        {
+                            if (q > maxBucket) maxBucket = q;
+                            _bucketR[q] = 0; _bucketG[q] = 0; _bucketB[q] = 0;
+                        }
+                        _bucketCount[q]++;
+                        _bucketR[q] += r2; _bucketG[q] += g2; _bucketB[q] += b;
                     }
                 }
-                if (samples.Count == 0) return -1;
-                samples.Sort();
-                int median = samples[samples.Count / 2];
+                if (sampleCount == 0) return -1;
+                Array.Sort(_scanSamples, 0, sampleCount);
+                int median = _scanSamples[sampleCount / 2];
                 int threshold = median + 30;
-                if (buckets.Count > 0)
+                if (maxBucket >= 0)
                 {
-                    var top = buckets.Values.OrderByDescending(a => a[0]).First();
-                    if (top[0] > 0)
-                        _taskbarBg = Color.FromArgb(top[1] / top[0], top[2] / top[0], top[3] / top[0]);
+                    int top = 0;
+                    for (int q = 0; q <= maxBucket; q++)
+                        if (_bucketCount[q] > _bucketCount[top]) top = q;
+                    if (_bucketCount[top] > 0)
+                        _taskbarBg = Color.FromArgb(
+                            _bucketR[top] / _bucketCount[top],
+                            _bucketG[top] / _bucketCount[top],
+                            _bucketB[top] / _bucketCount[top]);
                 }
 
                 int last = -1;
@@ -464,7 +496,7 @@ public sealed class TaskbarStrip : Form
                     for (int y = 4; y < height - 4; y += 2)
                     {
                         int i = y * stride + x * 4;
-                        int lum = (buf[i] * 29 + buf[i + 1] * 150 + buf[i + 2] * 77) >> 8;
+                        int lum = (_scanBuf[i] * 29 + _scanBuf[i + 1] * 150 + _scanBuf[i + 2] * 77) >> 8;
                         if (lum > mx) mx = lum;
                     }
                     if (mx > threshold) last = x;
@@ -473,7 +505,7 @@ public sealed class TaskbarStrip : Form
             }
             finally
             {
-                bmp.UnlockBits(data);
+                _scanBmp.UnlockBits(data);
             }
         }
         catch { return -1; }
@@ -702,16 +734,16 @@ public sealed class TaskbarStrip : Form
             float diskLabelW = Math.Max(Measure(g, "读", fDiskLabel), Measure(g, "写", fDiskLabel));
             float arrowW = Math.Max(Measure(g, "↑", fLabel), Measure(g, "↓", fLabel));
 
-            float x = 8f;
+            float x = 6f;
             bool first = true;
             if (tpOn) { x += labelW + 1 + colonW + 2 + sampleTempW + 2 + samplePowerW; first = false; }
-            if (avOn) { if (!first) x += tpOn ? 4 : 11; x += sampleAvW; first = false; }
-            if (memOn) { if (!first) x += 11; x += sampleMemW; first = false; }
-            if (diskOn) { if (!first) x += 11; x += diskLabelW + 3 + sampleRateW; first = false; }
-            if (netOn) { if (!first) x += 11; x += arrowW + 3 + sampleRateW; first = false; }
+            if (avOn) { if (!first) x += tpOn ? 2 : 8; x += sampleAvW; first = false; }
+            if (memOn) { if (!first) x += 8; x += sampleMemW; first = false; }
+            if (diskOn) { if (!first) x += 8; x += diskLabelW + 3 + sampleRateW; first = false; }
+            if (netOn) { if (!first) x += 8; x += arrowW + 3 + sampleRateW; first = false; }
             if (extras.Count > 0)
             {
-                if (!first) x += 11;
+                if (!first) x += 8;
                 for (int i = 0; i < extras.Count; i += 2)
                 {
                     if (i > 0) x += 6;
@@ -726,7 +758,7 @@ public sealed class TaskbarStrip : Form
                 }
                 first = false;
             }
-            content = Math.Ceiling(x + 8);
+            content = Math.Ceiling(x + 6);
         }
 
         _cachedCompactDip = content;
@@ -801,7 +833,7 @@ public sealed class TaskbarStrip : Form
         using var fDiskLabel = MakeFont("Microsoft YaHei UI", 11f * s, FontStyle.Bold);
         using var fTag = MakeFont("Microsoft YaHei UI", 9.4f * s, FontStyle.Bold);
 
-        float rightLimit = w - 8 * s;
+        float rightLimit = w - 6 * s;
         bool tpOn = TaskbarItems.IsOn(_cfg, "cpu_gpu");
         bool avOn = TaskbarItems.IsOn(_cfg, "load_volt");
         bool memOn = TaskbarItems.IsOn(_cfg, "memory");
@@ -823,7 +855,7 @@ public sealed class TaskbarStrip : Form
             {
                 float tw = 84 * s, th = Math.Max(24 * s, h - 6 * s);
                 thumbRect = new RectangleF(rightLimit - tw, (h - th) / 2f, tw, th);
-                rightLimit = thumbRect.X - 7 * s;
+                rightLimit = thumbRect.X - 5 * s;
             }
         }
 
@@ -841,7 +873,7 @@ public sealed class TaskbarStrip : Form
         float diskLabelW = Math.Max(Measure(g, "读", fDiskLabel), Measure(g, "写", fDiskLabel));
         float arrowW = Math.Max(Measure(g, "↑", fLabel), Measure(g, "↓", fLabel));
 
-        float x = 8 * s;
+        float x = 6 * s;
         bool first = true;
         float prevEnd = 0;
         var sepXs = new List<float>();
@@ -850,8 +882,8 @@ public sealed class TaskbarStrip : Form
             if (first) return;
             if (sep)
             {
-                sepXs.Add(prevEnd + 5 * s);
-                x = prevEnd + 11 * s;
+                sepXs.Add(prevEnd + 4 * s);
+                x = prevEnd + 8 * s;
             }
         }
 
@@ -870,7 +902,7 @@ public sealed class TaskbarStrip : Form
         {
             if (!first)
             {
-                if (tpOn) { x = prevEnd + 4 * s; } // 利用率电压与 CPU/GPU 同组，不画分隔线
+                if (tpOn) { x = prevEnd + 2 * s; } // 利用率电压与 CPU/GPU 同组，不画分隔线
                 else StartGroup();
             }
             col2X = x;
@@ -910,7 +942,7 @@ public sealed class TaskbarStrip : Form
         if (extrasOn.Count > 0)
         {
             StartGroup();
-            float ex = prevEnd + 11 * s;
+            float ex = prevEnd + 8 * s;
             for (int i = 0; i < extrasOn.Count; i += 2)
             {
                 if (i > 0) ex += 6 * s;
@@ -1225,6 +1257,9 @@ public sealed class TaskbarStrip : Form
             if (_hwnd != IntPtr.Zero && IsWindow(_hwnd)) ShowWindow(_hwnd, SW_HIDE);
         }
         catch { }
+        try { _scanG?.Dispose(); } catch { }
+        try { _scanBmp?.Dispose(); } catch { }
+        _scanG = null; _scanBmp = null; _scanBuf = null; _scanSamples = null;
         try { Close(); } catch { }
         try { Dispose(); } catch { }
     }

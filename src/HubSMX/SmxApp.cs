@@ -32,6 +32,21 @@ public sealed class SmxApp : IDisposable
         _win.Notify = (title, msg) => _tray.Balloon(title, msg);
         AttachStrip(!string.IsNullOrEmpty(shotPath));
         Application.Current.Dispatcher.BeginInvoke(new Action(() => _strip?.ApplyVisibility()), DispatcherPriority.ApplicationIdle);
+        // 隐藏状态下按间隔裁剪工作集：首次 ~10 秒，之后每 60 秒一次，避免常驻后台工作集回升
+        Application.Current.Dispatcher.BeginInvoke(new Action(() =>
+        {
+            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+            t.Tick += (_, __) =>
+            {
+                try
+                {
+                    t.Interval = TimeSpan.FromSeconds(60);
+                    if (!_win.HasVisibleOverlay) MemoryTrim.TrimNow(true);
+                }
+                catch { }
+            };
+            t.Start();
+        }), DispatcherPriority.ApplicationIdle);
 
         _tray.Hovered += () => Application.Current.Dispatcher.BeginInvoke(new Action(() => _win.NotifyTrayHover()), DispatcherPriority.Background);
         _tray.LeftClicked += () => Application.Current.Dispatcher.BeginInvoke(new Action(() => _win.ShowFlyout(true)));

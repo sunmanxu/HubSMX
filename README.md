@@ -140,4 +140,4 @@ dotnet publish src\HubSMX\HubSMX.csproj -c Release -r win-x64 --self-contained t
 
 ## 版本
 
-当前版本：`v1.0.1`
+当前版本：`v1.0.2`
