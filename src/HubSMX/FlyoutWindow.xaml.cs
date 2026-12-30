@@ -3537,6 +3537,25 @@ private static string FanTabLabel(ChannelView v)
         UpdateAutoStartButton();
     }
 
+    private void BtnSetPath_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string dir = AppContext.BaseDirectory.TrimEnd(System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar);
+            if (!System.IO.Directory.Exists(dir)) return;
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"\"{dir}\"",
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Notify?.Invoke("HubSMX 软件路径", "打开安装目录失败：" + ex.Message);
+        }
+    }
+
     private void SetPoll_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button b && b.Tag is string tag && int.TryParse(tag, out int ms))

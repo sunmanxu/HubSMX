@@ -623,6 +623,7 @@
                         <DockPanel Grid.Row="1" Margin="0,8,0,0" LastChildFill="False">
                             <Button x:Name="BtnSetBack" DockPanel.Dock="Left" Style="{StaticResource ChipBtn}" Content="返回" Height="26" Margin="0,0,8,0" Click="BtnSetBack_Click"/>
                             <Button x:Name="BtnSetAutoStart" DockPanel.Dock="Left" Style="{StaticResource ChipBtn}" Content="开机自启 关" Height="26" Padding="10,0" Click="SetAutoStart_Click" ToolTip="开机后自动在后台启动 HubSMX"/>
+                            <Button x:Name="BtnSetPath" DockPanel.Dock="Left" Style="{StaticResource ChipBtn}" Content="软件路径" Height="26" Padding="10,0" Margin="8,0,0,0" Click="BtnSetPath_Click" ToolTip="打开 HubSMX 当前安装目录"/>
                             <Button x:Name="BtnSetExit" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="退出" Height="26" Click="BtnExit_Click"/>
                         </DockPanel>
                     </Grid>
