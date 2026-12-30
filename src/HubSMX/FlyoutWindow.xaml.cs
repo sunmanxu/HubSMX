@@ -98,6 +98,7 @@ public partial class FlyoutWindow : Window
     private ClickOutsideDismiss _hiddenTipDismiss;
     private DispatcherTimer _hiddenTipTimer;
     private string _periphUiSig = "";
+    private double _uiLayoutScale = double.NaN;
     private bool _periphEditMode;
     private bool _periphRefreshing;
     private static readonly Brush PeriphSubBrush = UiPalette.Frozen("#8795A8");
@@ -377,6 +378,7 @@ public partial class FlyoutWindow : Window
             // 悬停展开时不要抢焦点：抢焦点会触发 Deactivated 并把系统托盘提示关掉，导致面板被反复收起/弹出
             ShowActivated = activate;
             Show();
+            ApplyEffectiveUiScale();
             UpdateHeightLimits();
             UpdateLayout();
             PositionNearTray();
@@ -633,12 +635,37 @@ public partial class FlyoutWindow : Window
     {
         try
         {
+            ApplyEffectiveUiScale();
             UpdateHeightLimits();
             if (IsVisible)
             {
                 UpdateLayout();
                 PositionNearTray();
             }
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// 以 2K 屏宽度为基准统一主面板视觉比例：4K/高 DPI 屏不再跟随系统 200% 放大，
+    /// 而是用目标比例/系统 DPI 的逆变换，让窗口宽度始终与 2K 时保持同样的屏幕占比。
+    /// </summary>
+    private void ApplyEffectiveUiScale()
+    {
+        try
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero || Root == null) return;
+            double os = WindowDpiScale(hwnd);
+            if (os <= 0) os = 1.0;
+            double target = UiScale.EffectiveScale();
+            double k = Math.Clamp(target / os, 0.35, 1.5);
+            bool first = double.IsNaN(_uiLayoutScale);
+            if (!first && Math.Abs(k - _uiLayoutScale) < 0.0005) return;
+            _uiLayoutScale = k;
+            UiScale.SetLayoutScale(Root, k);
+            Width = 460.0 * k;
+            if (IsVisible) UpdateLayout();
         }
         catch { }
     }
@@ -669,6 +696,7 @@ public partial class FlyoutWindow : Window
         {
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd == IntPtr.Zero) return;
+            ApplyEffectiveUiScale();
 
             if (!TryGetPrimaryWorkAreaPx(out var work, out double targetScale))
             {

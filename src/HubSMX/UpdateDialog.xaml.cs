@@ -26,6 +26,7 @@ public partial class UpdateDialog : Window
     public UpdateDialog()
     {
         InitializeComponent();
+        try { UiScale.ApplyWindow(this, Root, 760, 540); } catch { }
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape) { Close(); e.Handled = true; }
@@ -35,7 +36,11 @@ public partial class UpdateDialog : Window
             _copyResetTimer.Stop();
             try { BtnCopyLink.Content = "复制链接"; } catch { }
         };
-        Loaded += async (_, __) => await LoadReleasesAsync();
+        Loaded += async (_, __) =>
+        {
+            try { UiScale.ApplyWindow(this, Root, 760, 540); } catch { }
+            await LoadReleasesAsync();
+        };
         try { TxtVersionMeta.Text = $"当前版本 v{UpdateService.CurrentVersion}"; } catch { }
     }
 

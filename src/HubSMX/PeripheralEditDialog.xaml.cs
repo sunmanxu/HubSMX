@@ -45,6 +45,7 @@ public partial class PeripheralEditDialog : Window
     public PeripheralEditDialog(PeripheralInfo auto, PeripheralOverride ov)
     {
         InitializeComponent();
+        try { UiScale.ApplyWindow(this, Root, 420); } catch { }
         _auto = auto ?? new PeripheralInfo();
         ov ??= new PeripheralOverride();
 
@@ -67,6 +68,7 @@ public partial class PeripheralEditDialog : Window
 
         Loaded += (_, _) =>
         {
+            try { UiScale.ApplyWindow(this, Root, 420); } catch { }
             try
             {
                 EdName.Focus();

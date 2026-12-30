@@ -161,7 +161,7 @@
         </Style>
     </Window.Resources>
 
-    <Border Margin="14" CornerRadius="16" BorderBrush="{StaticResource PdLineB}" BorderThickness="1">
+    <Border x:Name="Root" Margin="14" CornerRadius="16" BorderBrush="{StaticResource PdLineB}" BorderThickness="1">
         <Border.Background>
             <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                 <GradientStop Color="#FA141B26" Offset="0"/>

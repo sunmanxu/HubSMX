@@ -62,6 +62,14 @@ public partial class DashboardWindow : Window
     [DllImport("shcore.dll")]
     private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private double _dashLayoutScale = double.NaN;
+    private bool _dashPositioning;
+
     private Rect GetPrimaryWorkAreaDip()
     {
         try
@@ -124,7 +132,7 @@ public partial class DashboardWindow : Window
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 try { if (_shown) PositionFromConfig(); } catch { }
-                ScheduleDisplayRefresh(2);
+                ScheduleDisplayRefresh(4);
             }), DispatcherPriority.Loaded);
         }
         catch { }
@@ -239,8 +247,32 @@ public partial class DashboardWindow : Window
 
     private void PositionFromConfig()
     {
+        if (_dashPositioning) return;
+        _dashPositioning = true;
         try
         {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            if (UiScale.TryGetPrimaryMonitor(out var work, out _, out _))
+            {
+                double target = UiScale.EffectiveScale();
+                double os = UiScale.OsScale(hwnd);
+                double k = Math.Clamp(target / Math.Max(0.5, os), 0.35, 1.5);
+                if (double.IsNaN(_dashLayoutScale) || Math.Abs(k - _dashLayoutScale) >= 0.0005)
+                {
+                    _dashLayoutScale = k;
+                    UiScale.SetLayoutScale(Root, k);
+                    Width = 560.0 * k;
+                    Height = 36.0 * k;
+                }
+                // 直接按物理像素定位和定尺寸，避免 Win+P 切换显示器后 WPF/系统 DPI 更新滞后导致悬浮栏被裁切。
+                int wPx = Math.Max(1, (int)Math.Round(560.0 * target));
+                int hPx = Math.Max(1, (int)Math.Round(36.0 * target));
+                int x = work.Left + Math.Max(0, (work.Right - work.Left - wPx) / 2);
+                int y = work.Top;
+                SetWindowPos(hwnd, IntPtr.Zero, x, y, wPx, hPx, SWP_NOZORDER | SWP_NOACTIVATE);
+                return;
+            }
             var wa = GetPrimaryWorkAreaDip();
             double w = ActualWidth > 0 ? ActualWidth : (Root != null && Root.ActualWidth > 0 ? Root.ActualWidth : 560);
             // 固定贴紧屏幕顶部并水平居中，不留空隙，也不允许被拖离顶部
@@ -248,6 +280,7 @@ public partial class DashboardWindow : Window
             Top = wa.Top;
         }
         catch { }
+        finally { _dashPositioning = false; }
     }
 
     private void DashMenu_Opened(object sender, RoutedEventArgs e)
