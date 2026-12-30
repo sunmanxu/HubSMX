@@ -15,9 +15,8 @@ namespace HubSMX;
 /// 任务栏内部信息条：无边框置顶窗口，按任务栏/托盘/图标的实时几何自动摆进任务栏空白段
 /// （左邻任务栏图标、右邻托盘区），两行排版显示 CPU / GPU 温度、功率、利用率与电压、网速上下行、磁盘读写速率、
 /// 物理内存与已提交内存，以及 CPU+GPU 总功率走势缩略图。悬停展开主面板，点击打开主面板；前台全屏或没有足够空间时自动隐藏。
-/// 与 LiteMonitor 同款任务栏嵌入方式：SetParent 挂到 Shell_TrayWnd 成为任务栏子窗口，
-/// 由任务栏合成，位于任务栏内部，不会被任务栏或前台窗口压住。
-/// 用 WinForms + GDI+ 自绘（分层窗口颜色键挖空任务栏背景色，只显示圆角卡片）。
+/// 用 WinForms + GDI+ 自绘的顶层置顶分层窗口（颜色键挖空任务栏背景色，只显示圆角卡片）；
+/// 不挂进 Shell_TrayWnd 做子窗口，避免 Win11 任务栏悬停动画出现图标残影和叠字。
 /// </summary>
 public sealed class TaskbarStrip : Form
 {
@@ -35,6 +34,7 @@ public sealed class TaskbarStrip : Form
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_SHOWWINDOW = 0x0040;
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
     private const uint LWA_COLORKEY = 0x00000001;
     private const int GWL_STYLE = -16;
     private const int WS_POPUP = unchecked((int)0x80000000);
@@ -145,7 +145,7 @@ public sealed class TaskbarStrip : Form
         Text = "HubSMX 任务栏信息条";
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
-        TopMost = false;
+        TopMost = true;
         StartPosition = FormStartPosition.Manual;
         Location = new Point(-4000, -4000);
         Size = new Size(864, 72);
@@ -220,7 +220,7 @@ public sealed class TaskbarStrip : Form
         }
         try
         {
-            _hwnd = Handle; // 先创建隐藏句柄，随后 SetParent 挂到任务栏并转成 WS_CHILD
+            _hwnd = Handle; // 创建顶层隐藏句柄，由 LayoutAndShow 以 HWND_TOPMOST 覆盖到任务栏空白段
             _created = _hwnd != IntPtr.Zero;
             if (_created) ApplyColorKey();
             return _created;
@@ -319,24 +319,30 @@ public sealed class TaskbarStrip : Form
         if (cardH < 20) cardH = tbH;
         int yScreen = tb.Top + (tbH - cardH) / 2;
 
-        // 与 LiteMonitor 相同：SetParent 挂到 Shell_TrayWnd 成为任务栏的子窗口，
-        // 由任务栏自己合成和裁剪，任务栏/前台窗口都不可能再把它盖住。
-        if (GetParent(_hwnd) != taskbar)
+        // 不使用 SetParent 挂进 Shell_TrayWnd：分层子窗口会在 Win11 任务栏悬停动画时破坏合成，
+        // 导致任务栏图标残影、旧图标和提示文字叠在一块。改为顶层置顶的透明色键窗口，只覆盖任务栏空白段。
+        if (GetParent(_hwnd) != IntPtr.Zero)
         {
             ShowWindow(_hwnd, SW_HIDE);
-            SetParent(_hwnd, taskbar);
-            ApplyChildWindowStyle();
+            SetParent(_hwnd, IntPtr.Zero);
+            int style0 = GetWindowLong(_hwnd, GWL_STYLE);
+            style0 &= ~WS_CHILD;
+            style0 |= WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS;
+            SetWindowLong(_hwnd, GWL_STYLE, style0);
             _lastX = _lastY = _lastW = _lastH = 0;
         }
         ApplyColorKey();
 
-        int clientX = xScreen - tb.Left;
-        int clientY = yScreen - tb.Top;
         if (_lastX != xScreen || _lastY != yScreen || _lastW != widthPx || _lastH != cardH || !IsWindowVisible(_hwnd))
         {
-            SetWindowPos(_hwnd, IntPtr.Zero, clientX, clientY, widthPx, cardH, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetWindowPos(_hwnd, HWND_TOPMOST, xScreen, yScreen, widthPx, cardH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             _lastX = xScreen; _lastY = yScreen; _lastW = widthPx; _lastH = cardH;
             Invalidate();
+        }
+        else
+        {
+            // 资源管理器重启或任务栏重新置顶后，保持信息条仍在任务栏上方
+            SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
 
         bool modeChanged = _mode != mode;
