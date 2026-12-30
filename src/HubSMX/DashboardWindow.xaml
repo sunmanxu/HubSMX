@@ -11,6 +11,55 @@
             <Setter Property="LineHeight" Value="15.5"/>
             <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
         </Style>
+        <Style x:Key="DashContextMenu" TargetType="ContextMenu">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="HasDropShadow" Value="True"/>
+            <Setter Property="MinWidth" Value="148"/>
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
+            <Setter Property="Background" Value="#141C28"/>
+            <Setter Property="BorderBrush" Value="#344962"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="4"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContextMenu">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                            <Border.Effect>
+                                <DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity="0.45" Color="#000000"/>
+                            </Border.Effect>
+                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="DashMenuItem" TargetType="MenuItem">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="Foreground" Value="#E9EEF6"/>
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="bd" Background="Transparent" CornerRadius="7" Padding="10,0" Height="{TemplateBinding Height}">
+                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#22354E"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
     <Border x:Name="Root" CornerRadius="11" BorderThickness="1" BorderBrush="#32435A"
             Background="#F20B1017" Padding="9,1">
@@ -18,8 +67,16 @@
             <DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity="0.5" Color="#000000"/>
         </Border.Effect>
         <Border.ContextMenu>
-            <ContextMenu Background="#141B27" Foreground="#E9EEF6" BorderBrush="#2B3A4E">
-                <MenuItem Header="关闭悬浮看板" Click="MenuClose_Click" Foreground="#E9EEF6"/>
+            <ContextMenu x:Name="DashMenu" Style="{StaticResource DashContextMenu}" Placement="MousePoint"
+                         Opened="DashMenu_Opened" Closed="DashMenu_Closed">
+                <MenuItem Style="{StaticResource DashMenuItem}" Click="MenuClose_Click">
+                    <MenuItem.Header>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="11.5" Foreground="#FF6B73" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBlock Text="关闭悬浮看板" Foreground="#E9EEF6" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </MenuItem.Header>
+                </MenuItem>
             </ContextMenu>
         </Border.ContextMenu>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">

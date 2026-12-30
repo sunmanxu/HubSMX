@@ -11,26 +11,7 @@ namespace HubSMX;
 /// </summary>
 public sealed class AdlxGpuFan : IDisposable
 {
-    private const ulong AdlxFullVersion = (2UL << 48) | (0UL << 32) | (0UL << 16) | 125UL;
     private const string FanTuningIid = "IADLXManualFanTuning";
-
-    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr LoadLibrary(string path);
-
-    [DllImport("kernel32", SetLastError = true)]
-    private static extern bool FreeLibrary(IntPtr module);
-
-    [DllImport("kernel32", CharSet = CharSet.Ansi, SetLastError = true)]
-    private static extern IntPtr GetProcAddress(IntPtr module, string name);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int AdlxInit2Fn(ulong version, out IntPtr system, out IntPtr adlMapping);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int AdlxInitFn(ulong version, out IntPtr system);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int AdlxTerminateFn();
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetIntPtrFn(IntPtr self, out IntPtr value);
@@ -100,7 +81,6 @@ public sealed class AdlxGpuFan : IDisposable
     }
 
     private readonly object _gate = new();
-    private IntPtr _module;
     private IntPtr _system;
     private IntPtr _gpuList;
     private IntPtr _gpu;
@@ -109,7 +89,6 @@ public sealed class AdlxGpuFan : IDisposable
     private IntPtr _fan;
     private IntPtr _states;
     private IntPtr[] _stateItems = Array.Empty<IntPtr>();
-    private AdlxTerminateFn _terminate;
 
     private int[] _origTemps = Array.Empty<int>();
     private int[] _origSpeeds = Array.Empty<int>();
@@ -119,6 +98,7 @@ public sealed class AdlxGpuFan : IDisposable
     private bool _disposed;
     private int _lastApplied = int.MinValue;
     private DateTime _lastResetUtc = DateTime.MinValue;
+    private bool _hasSystem;
 
     public string LastError { get; private set; } = "";
     public int MinPercent { get; private set; } = 0;
@@ -155,46 +135,13 @@ public sealed class AdlxGpuFan : IDisposable
 
     private bool Init(string gpuNameHint)
     {
-        _module = LoadLibrary("amdadlx64.dll");
-        if (_module == IntPtr.Zero)
+        _system = AdlxRuntime.Acquire(out string adlxError);
+        if (_system == IntPtr.Zero)
         {
-            LastError = "未找到 amdadlx64.dll（需要安装 AMD 显卡驱动）";
+            LastError = adlxError;
             return false;
         }
-
-        IntPtr init2 = GetProcAddress(_module, "ADLXInitialize2");
-        IntPtr init1 = GetProcAddress(_module, "ADLXInitialize");
-        IntPtr term = GetProcAddress(_module, "ADLXTerminate");
-        if (term == IntPtr.Zero || (init2 == IntPtr.Zero && init1 == IntPtr.Zero))
-        {
-            LastError = "amdadlx64.dll 缺少 ADLX 初始化接口";
-            return false;
-        }
-        _terminate = Marshal.GetDelegateForFunctionPointer<AdlxTerminateFn>(term);
-
-        int res;
-        try
-        {
-            if (init2 != IntPtr.Zero)
-            {
-                res = Marshal.GetDelegateForFunctionPointer<AdlxInit2Fn>(init2)(AdlxFullVersion, out _system, out _);
-            }
-            else
-            {
-                res = Marshal.GetDelegateForFunctionPointer<AdlxInitFn>(init1)(AdlxFullVersion, out _system);
-            }
-        }
-        catch (Exception ex)
-        {
-            LastError = "ADLX 初始化异常：" + ex.Message;
-            return false;
-        }
-
-        if (res != 0 || _system == IntPtr.Zero)
-        {
-            LastError = $"ADLX 初始化失败（返回码 {res}）";
-            return false;
-        }
+        _hasSystem = true;
 
         // IADLXSystem::GetGPUs / GetGPUTuningServices
         if (Slot<GetIntPtrFn>(_system, 1)(_system, out _gpuList) != 0 || _gpuList == IntPtr.Zero)
@@ -473,14 +420,12 @@ public sealed class AdlxGpuFan : IDisposable
             Release(_tuningServices); _tuningServices = IntPtr.Zero;
             Release(_gpu); _gpu = IntPtr.Zero;
             Release(_gpuList); _gpuList = IntPtr.Zero;
-            // IADLXSystem 是单例，不需要 Release，只调用 ADLXTerminate
+            // IADLXSystem 是共享单例，由 AdlxRuntime 统一管理引用计数与释放
             _system = IntPtr.Zero;
-            try { _terminate?.Invoke(); } catch { }
-            _terminate = null;
-            if (_module != IntPtr.Zero)
+            if (_hasSystem)
             {
-                try { FreeLibrary(_module); } catch { }
-                _module = IntPtr.Zero;
+                _hasSystem = false;
+                AdlxRuntime.Release();
             }
         }
     }

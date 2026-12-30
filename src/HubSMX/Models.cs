@@ -68,22 +68,19 @@ public sealed class ChannelConfig
 public sealed class AppConfig
 {
     public bool HoverOpen { get; set; } = true;
-    /// <summary>双击任务栏数据条打开主页面；默认关闭。</summary>
-    public bool DoubleClickStripOpen { get; set; } = false;
     /// <summary>全屏悬浮数据看板；默认关闭。</summary>
     public bool FullscreenDashboard { get; set; } = false;
     /// <summary>悬浮看板透明度（0.2~1.0）。</summary>
     public double DashboardOpacity { get; set; } = 0.86;
+    /// <summary>顶部悬浮数据看板鼠标穿透：默认开启，点击直接落到下层窗口。</summary>
+    public bool DashboardClickThrough { get; set; } = true;
     /// <summary>悬浮看板上次位置；小于 0 表示默认位置（屏幕右上）。</summary>
     public double DashboardLeft { get; set; } = -1;
     public double DashboardTop { get; set; } = -1;
     public int HoverDelayMs { get; set; } = 160;
     public int PollMs { get; set; } = 1500;
-    public bool AlarmEnabled { get; set; } = true;
-    public double CpuLimit { get; set; } = 92;
-    public double GpuLimit { get; set; } = 85;
-    public bool LogCsv { get; set; } = false;
-    public bool Expanded { get; set; } = false;
+    public int ChartMinutes { get; set; } = 10;
+        public bool Expanded { get; set; } = false;
     public bool Pinned { get; set; } = false;
     public bool TrayPromoted { get; set; } = false;
     /// <summary>嵌入任务栏的信息条（两行 CPU/GPU、网速、读写、曲线缩略图）。</summary>
@@ -95,11 +92,23 @@ public sealed class AppConfig
     /// <summary>上次写入成功的亮度百分比（部分显示器冷启动读数为 0，有记录时用作显示兜底；默认 0）。</summary>
     public int BrightnessLastPercent { get; set; } = 0;
     public string ActivePreset { get; set; } = "";
+    /// <summary>旧版全局共享预设；新版本优先读 ChannelPresets / GlobalPresets，这里保留用于兼容迁移。</summary>
+    public Dictionary<string, List<CurvePoint>> FanPresets { get; set; } = new();
+    /// <summary>按风扇通道独立保存的一键预设：channelId -> (quiet/low/high -> 曲线)。</summary>
+    public Dictionary<string, Dictionary<string, List<CurvePoint>>> ChannelPresets { get; set; } = new();
+    /// <summary>全局控制的共享一键预设：quiet/low/high -> 曲线。</summary>
+    public Dictionary<string, List<CurvePoint>> GlobalPresets { get; set; } = new();
+    /// <summary>各风扇最近选中的预设键。</summary>
+    public Dictionary<string, string> ActiveChannelPresets { get; set; } = new();
+    /// <summary>全局控制最近选中的预设键；null 表示尚未迁移，空串表示用户明确清空。</summary>
+    public string ActiveGlobalPreset { get; set; } = null;
+    /// <summary>全局控制开关；开启后用一套曲线控制所有可控风扇。</summary>
+    public bool GlobalControl { get; set; } = false;
+    /// <summary>全局控制曲线配置；温度源固定为 CPU 封装 / 显卡核心较高温。</summary>
+    public ChannelConfig GlobalConfig { get; set; } = new();
     /// <summary>上次在单张风扇卡片里选中的风扇通道 Id。</summary>
     public string SelectedFanId { get; set; } = "";
-    /// <summary>风扇卡片里被右键隐藏的通道 Id（可在“显示隐藏”中重新显示）。</summary>
-    public List<string> HiddenFanIds { get; set; } = new();
-    /// <summary>手动拖拽后的面板高度（DIP）；0 表示自适应内容高度。</summary>
+        /// <summary>手动拖拽后的面板高度（DIP）；0 表示自适应内容高度。</summary>
     public double WindowHeight { get; set; } = 0;
     /// <summary>用户右键隐藏的风扇卡片通道 Id；可在“展开隐藏”里恢复显示。</summary>
     public List<string> HiddenChannels { get; set; } = new();
@@ -107,8 +116,25 @@ public sealed class AppConfig
     public Dictionary<string, bool> TaskbarItems { get; set; } = new();
     /// <summary>是否在主面板显示外设卡片；默认开启。</summary>
     public bool ShowPeripheralCard { get; set; } = true;
+    /// <summary>主面板各卡片显示开关（统一在设置页“卡片管理”控制）。</summary>
+    public bool ShowTempCard { get; set; } = true;
+    public bool ShowChartCard { get; set; } = true;
+    public bool ShowFanCard { get; set; } = true;
+    public bool ShowPowerCard { get; set; } = true;
+    public bool ShowGpuPowerCard { get; set; } = true;
+    public bool ShowBrightnessCard { get; set; } = true;
+    /// <summary>主面板中被右键隐藏的卡片 Key 列表（可用顶栏眼睛按钮临时显示后右键取消隐藏）。</summary>
+    public List<string> HiddenCards { get; set; } = new();
+    /// <summary>外设低电量托盘提醒（≤20%）；默认关闭。</summary>
+    public bool LowBatteryAlarm { get; set; } = false;
+    /// <summary>风扇曲线防抖保护（3℃回差 + 2s 响应 + 缓启动）；默认开启。</summary>
+    public bool FanSmoothProtect { get; set; } = true;
     /// <summary>用户自定义的外设显示名称/类型/连接方式，按设备 Key 保存；只覆盖显示，不影响电量查询。</summary>
     public Dictionary<string, PeripheralOverride> PeripheralOverrides { get; set; } = new();
+    /// <summary>HubSMX 创建的低功耗电源方案 GUID；空表示尚未创建。</summary>
+    public string LowPowerPlanGuid { get; set; } = "";
+    /// <summary>卓越性能电源方案 GUID；空表示使用系统内置模板 GUID。</summary>
+    public string UltimatePowerPlanGuid { get; set; } = "";
 
     public Dictionary<string, ChannelConfig> Channels { get; set; } = new();
 }
@@ -217,35 +243,54 @@ public static class CurvePresets
     public static readonly (string Key, string Label)[] All =
     {
         ("quiet", "静音"),
-        ("balanced", "均衡"),
-        ("performance", "性能")
+        ("low", "低速"),
+        ("high", "高速")
     };
+
+    /// <summary>把旧版 balanced/performance/full 等键统一映射到新的三档预设。</summary>
+    public static string NormalizeKey(string key)
+    {
+        switch ((key ?? "").Trim().ToLowerInvariant())
+        {
+            case "quiet": return "quiet";
+            case "low":
+            case "balanced": return "low";
+            case "high":
+            case "performance":
+            case "full": return "high";
+            default: return "";
+        }
+    }
 
     public static string Label(string key)
     {
-        foreach (var (k, l) in All) if (k == key) return l;
-        return "均衡";
+        string norm = NormalizeKey(key);
+        foreach (var (k, l) in All) if (k == norm) return l;
+        return "低速";
     }
 
     public static List<CurvePoint> Get(string key)
     {
-        switch (key)
+        switch (NormalizeKey(key))
         {
             case "quiet":
-                return new List<CurvePoint> { new(30, 22), new(50, 28), new(62, 42), new(75, 70), new(85, 100) };
-            case "performance":
-                return new List<CurvePoint> { new(30, 45), new(45, 60), new(55, 75), new(65, 90), new(75, 100) };
-            case "balanced":
+                return new List<CurvePoint> { new(30, 0), new(55, 0), new(63, 27), new(75, 70), new(85, 100) };
+            case "high":
+                return new List<CurvePoint> { new(30, 42), new(48, 50), new(62, 59), new(75, 75), new(85, 100) };
+            case "low":
             default:
-                return new List<CurvePoint> { new(30, 30), new(45, 38), new(60, 55), new(72, 78), new(85, 100) };
+                return new List<CurvePoint> { new(30, 22), new(50, 28), new(62, 42), new(75, 70), new(85, 100) };
         }
     }
 }
 
 public static class TempSources
 {
+    public const string GlobalKey = "global.max";
+
     public static readonly (string Key, string Label)[] All =
     {
+        (GlobalKey, "CPU/GPU 最高温"),
         ("cpu.package", "CPU 封装"),
         ("cpu.max", "CPU 核心最高"),
         ("gpu.core", "显卡核心"),
@@ -267,6 +312,8 @@ public static class TempSources
     public static bool AllowedForKind(string kind, string key)
     {
         if (string.IsNullOrEmpty(key)) return false;
+        if (kind == "global") return key == GlobalKey;
+        if (key == GlobalKey) return false;
         if (kind == "cpu") return key == "cpu.package" || key == "cpu.max";
         if (kind == "gpu") return key == "gpu.core" || key == "gpu.hotspot";
         if (kind == "sys") return key == "cpu.package" || key == "cpu.max" || key == "mb.pch" || key == "disk.max" || key == "mem.dimm";
@@ -277,6 +324,7 @@ public static class TempSources
     {
         switch (kind)
         {
+            case "global": return GlobalKey;
             case "cpu": return "cpu.package";
             case "gpu": return "gpu.core";
             case "sys": return "cpu.package";

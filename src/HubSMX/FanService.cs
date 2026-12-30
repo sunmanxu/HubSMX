@@ -35,7 +35,6 @@ public sealed class ChannelView
     public FanMode Mode;
     public string TempSource;
     public double? TargetPwm;
-    public bool AlarmOverride;
     public double[] RpmHistory;
 }
 
@@ -100,11 +99,8 @@ public sealed class SensorSnapshot
     public List<ChannelView> Channels = new();
     public Dictionary<string, double?> TempsByKey = new();
 
-    public bool AlarmActive;
-    public string AlarmText;
-    public string ActivePreset;
-    public bool CsvLogging;
-
+        public string ActivePreset;
+    
     public bool BoostActive;
     public int BoostRemainingSec;
 }
@@ -144,7 +140,7 @@ public sealed class FanService : IDisposable
         public bool HasPending;
     }
 
-    private const int TrendMax = 400;
+    private const int TrendMax = 3600;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MEMORYSTATUSEX
@@ -344,19 +340,13 @@ public sealed class FanService : IDisposable
     private readonly List<double> _cpuLoadTrend = new();
     private Timer _timer;
     private volatile bool _running;
-    private bool _alarmActive;
-    private bool _alarmJustCleared;
-    private string _alarmText = "";
     private int _tick;
-    private StreamWriter _logWriter;
-    private string _logDay = "";
-
+    
     // 加速（Boost 限时）
     private Dictionary<string, ChannelConfig> _boostSnap;
     private string _boostPrevPreset = "";
     private DateTime? _boostUntil;
 
-    public event Action<string> AlarmTriggered;
     public event Action<SensorSnapshot> SnapshotReady;
     public SensorSnapshot Latest { get; private set; } = new();
     public string HwSummary { get; private set; } = "";
@@ -584,6 +574,18 @@ public sealed class FanService : IDisposable
         return lhmName;
     }
 
+    public const string GlobalScope = "global";
+
+    private ChannelConfig EnsureGlobalConfig()
+    {
+        _cfg.GlobalConfig ??= new ChannelConfig();
+        var g = _cfg.GlobalConfig;
+        g.Mode = FanMode.Curve;
+        if (g.Points == null || g.Points.Count < 2) g.Points = GetPresetPoints("low", GlobalScope);
+        if (g.TempSource != TempSources.GlobalKey) g.TempSource = TempSources.GlobalKey;
+        return g;
+    }
+
     private ChannelConfig GetCfg(Channel ch)
     {
         if (!_cfg.Channels.TryGetValue(ch.Id, out var cc) || cc == null)
@@ -593,7 +595,7 @@ public sealed class FanService : IDisposable
                 Mode = FanMode.Curve,
                 ManualPwm = Math.Clamp(45, ch.MinPwm, ch.MaxPwm),
                 TempSource = TempSources.DefaultFor(ch.Kind),
-                Points = CurvePresets.Get("balanced")
+                Points = GetPresetPoints("low", ch.Id)
             };
             _cfg.Channels[ch.Id] = cc;
         }
@@ -611,8 +613,123 @@ public sealed class FanService : IDisposable
         }
         if (string.IsNullOrEmpty(cc.TempSource) || !TempSources.AllowedForKind(ch.Kind, cc.TempSource))
             cc.TempSource = TempSources.DefaultFor(ch.Kind);
-        if (cc.Points == null || cc.Points.Count < 2) cc.Points = CurvePresets.Get("balanced");
+        if (cc.Points == null || cc.Points.Count < 2) cc.Points = GetPresetPoints("low", ch.Id);
         return cc;
+    }
+
+    private ChannelConfig EffectiveCfg(Channel ch, ChannelConfig cc)
+    {
+        if (!_cfg.GlobalControl && !_cfg.FanSmoothProtect) return cc;
+        ChannelConfig eff = cc.Clone();
+        if (_cfg.GlobalControl)
+        {
+            var g = EnsureGlobalConfig();
+            eff.Mode = FanMode.Curve;
+            eff.Points = g.Points;
+            eff.TempSource = TempSources.GlobalKey;
+        }
+        if (_cfg.FanSmoothProtect)
+        {
+            // 防抖保护：3℃回差 + 2s 响应 + 停转后 30% 起转，避免风扇随温度抖动频繁忽快忽慢
+            if (eff.Hysteresis < 3) eff.Hysteresis = 3;
+            if (eff.ResponseSec < 2) eff.ResponseSec = 2;
+            if (eff.StartPct < 30) eff.StartPct = 30;
+            if (eff.StepPct <= 0.5 || eff.StepPct > 15) eff.StepPct = 15;
+        }
+        return eff;
+    }
+
+    private static List<CurvePoint> ClonePreset(IReadOnlyList<CurvePoint> src)
+        => CurveMath.Normalize(src).Select(p => new CurvePoint(p.T, p.P)).ToList();
+
+    /// <summary>读取预设曲线：按风扇通道或全局作用域优先读用户保存的自定义曲线，其次旧版共享预设，最后内置默认。</summary>
+    public List<CurvePoint> GetPresetPoints(string key, string scope = "")
+    {
+        string k = CurvePresets.NormalizeKey(key);
+        if (string.IsNullOrEmpty(k)) k = "low";
+        if (string.Equals(scope, GlobalScope, StringComparison.OrdinalIgnoreCase))
+        {
+            if (_cfg.GlobalPresets != null && _cfg.GlobalPresets.TryGetValue(k, out var savedG) && savedG != null && savedG.Count >= 2)
+                return ClonePreset(savedG);
+        }
+        else if (!string.IsNullOrEmpty(scope))
+        {
+            if (_cfg.ChannelPresets != null && _cfg.ChannelPresets.TryGetValue(scope, out var map) &&
+                map != null && map.TryGetValue(k, out var savedC) && savedC != null && savedC.Count >= 2)
+                return ClonePreset(savedC);
+        }
+        // 旧版全局预设作为升级迁移的初始值，保证老配置升级后曲线不变
+        if (_cfg.FanPresets != null && _cfg.FanPresets.TryGetValue(k, out var saved) && saved != null && saved.Count >= 2)
+            return ClonePreset(saved);
+        return CurvePresets.Get(k);
+    }
+
+    /// <summary>读取指定范围当前选中的预设键；没有记录时回退旧版 ActivePreset。</summary>
+    public string GetActivePreset(string scope)
+    {
+        if (string.Equals(scope, GlobalScope, StringComparison.OrdinalIgnoreCase))
+        {
+            if (_cfg.ActiveGlobalPreset != null) return CurvePresets.NormalizeKey(_cfg.ActiveGlobalPreset);
+            return CurvePresets.NormalizeKey(_cfg.ActivePreset);
+        }
+        if (!string.IsNullOrEmpty(scope) && _cfg.ActiveChannelPresets != null &&
+            _cfg.ActiveChannelPresets.TryGetValue(scope, out var key))
+            return CurvePresets.NormalizeKey(key);
+        return CurvePresets.NormalizeKey(_cfg.ActivePreset);
+    }
+
+    /// <summary>把曲线保存为某个风扇通道自己的预设，只应用到该风扇。</summary>
+    public void SaveChannelPreset(string channelId, string key, IReadOnlyList<CurvePoint> points)
+    {
+        string k = CurvePresets.NormalizeKey(key);
+        if (string.IsNullOrEmpty(k) || string.IsNullOrEmpty(channelId) ||
+            !_channelById.ContainsKey(channelId) || points == null || points.Count < 2) return;
+        var pts = ClonePreset(points);
+        _cfg.ChannelPresets ??= new Dictionary<string, Dictionary<string, List<CurvePoint>>>();
+        if (!_cfg.ChannelPresets.TryGetValue(channelId, out var map) || map == null)
+        {
+            map = new Dictionary<string, List<CurvePoint>>();
+            _cfg.ChannelPresets[channelId] = map;
+        }
+        map[k] = pts;
+        ApplyChannelPresetCore(channelId, k);
+        Kick();
+    }
+
+    /// <summary>把当前曲线保存为全局预设，并应用到所有可控风扇。</summary>
+    public void SaveGlobalPreset(string key, IReadOnlyList<CurvePoint> points)
+    {
+        string k = CurvePresets.NormalizeKey(key);
+        if (string.IsNullOrEmpty(k) || points == null || points.Count < 2) return;
+        var pts = ClonePreset(points);
+        _cfg.GlobalPresets ??= new Dictionary<string, List<CurvePoint>>();
+        _cfg.GlobalPresets[k] = pts;
+        var g = EnsureGlobalConfig();
+        g.Points = pts.Select(p => new CurvePoint(p.T, p.P)).ToList();
+        g.TempSource = TempSources.GlobalKey;
+        g.Mode = FanMode.Curve;
+        _cfg.GlobalControl = true;
+        _cfg.ActiveGlobalPreset = k;
+        foreach (var ch in _channels) ResetCurveStateCore(ch);
+        Kick();
+    }
+
+    /// <summary>兼容旧调用：保存为旧版共享预设。</summary>
+    public void SavePreset(string key, IReadOnlyList<CurvePoint> points)
+    {
+        string k = CurvePresets.NormalizeKey(key);
+        if (string.IsNullOrEmpty(k) || points == null || points.Count < 2) return;
+        _cfg.FanPresets ??= new Dictionary<string, List<CurvePoint>>();
+        _cfg.FanPresets[k] = ClonePreset(points);
+        ApplyPresetCore(k);
+        Kick();
+    }
+
+    public void ResetPresets()
+    {
+        _cfg.FanPresets?.Clear();
+        _cfg.ChannelPresets?.Clear();
+        _cfg.GlobalPresets?.Clear();
     }
 
     private static double? Read(IHardware hw, SensorType type, string name)
@@ -692,6 +809,7 @@ public sealed class FanService : IDisposable
             catch (Exception ex)
             {
                 Latest.Error = ex.Message;
+                LogUtil.WriteErrorDedup("sensor", ex.Message);
             }
         }
         if (_running)
@@ -898,6 +1016,10 @@ public sealed class FanService : IDisposable
         snap.TempsByKey["cpu.max"] = snap.CpuCoreMax ?? snap.CpuTemp;
         snap.TempsByKey["gpu.core"] = snap.GpuTemp;
         snap.TempsByKey["gpu.hotspot"] = snap.GpuHotspot;
+        double? globalMaxT = snap.CpuTemp.HasValue && snap.GpuTemp.HasValue
+            ? Math.Max(snap.CpuTemp.Value, snap.GpuTemp.Value)
+            : snap.CpuTemp ?? snap.GpuTemp;
+        snap.TempsByKey[TempSources.GlobalKey] = globalMaxT;
         snap.TempsByKey["mb.cpu"] = snap.MbCpuTemp;
         snap.TempsByKey["mb.system"] = snap.MbSystemTemp;
         snap.TempsByKey["mb.vrm"] = snap.VrmTemp;
@@ -905,38 +1027,11 @@ public sealed class FanService : IDisposable
         snap.TempsByKey["disk.max"] = snap.DiskMaxTemp;
         snap.TempsByKey["mem.dimm"] = snap.MemTemp;
 
-        // 高温保护判断
-        bool hot = false;
-        string alarmMsg = "";
-        if (_cfg.AlarmEnabled)
-        {
-            if (snap.CpuTemp.HasValue && snap.CpuTemp.Value >= _cfg.CpuLimit) { hot = true; alarmMsg = $"CPU 已达 {snap.CpuTemp.Value:0}℃"; }
-            if (snap.GpuTemp.HasValue && snap.GpuTemp.Value >= _cfg.GpuLimit)
-            {
-                hot = true;
-                alarmMsg = string.IsNullOrEmpty(alarmMsg) ? $"显卡已达 {snap.GpuTemp.Value:0}℃" : alarmMsg + $"、显卡已达 {snap.GpuTemp.Value:0}℃";
-            }
-        }
-
-        if (hot && !_alarmActive)
-        {
-            _alarmActive = true;
-            _alarmText = alarmMsg + "，所有风扇已临时拉满";
-            try { AlarmTriggered?.Invoke(_alarmText); } catch { }
-        }
-        else if (_alarmActive)
-        {
-            bool cpuCool = !snap.CpuTemp.HasValue || snap.CpuTemp.Value < _cfg.CpuLimit - 4;
-            bool gpuCool = !snap.GpuTemp.HasValue || snap.GpuTemp.Value < _cfg.GpuLimit - 4;
-            if (!hot && cpuCool && gpuCool) { _alarmActive = false; _alarmText = ""; _alarmJustCleared = true; }
-        }
-        snap.AlarmActive = _alarmActive;
-        snap.AlarmText = _alarmText;
-
+        
         // 加速到期自动恢复
         if (_boostUntil.HasValue && now >= _boostUntil.Value) CancelBoostCore();
 
-        bool forceAll = _alarmActive;
+        bool forceAll = false;
         bool boost = BoostActive;
 
         // 应用风扇控制
@@ -956,6 +1051,7 @@ public sealed class FanService : IDisposable
                 }
 
                 var cc = GetCfg(ch);
+                var eff = EffectiveCfg(ch, cc);
                 if (ch.HasControl)
                 {
                     bool sioFan = ch.Adlx == null && ch.Control != null && ch.Kind != "gpu";
@@ -982,28 +1078,28 @@ public sealed class FanService : IDisposable
                         ch.StallPolls = 0;
                     }
 
-                    bool wantSoftware = forceAll || boost || cc.Mode != FanMode.Auto;
-                    if (cc.Mode == FanMode.Auto && !forceAll && !boost) ch.OutPwm = null;
+                    bool wantSoftware = forceAll || boost || eff.Mode != FanMode.Auto;
+                    if (eff.Mode == FanMode.Auto && !forceAll && !boost) ch.OutPwm = null;
                     if (wantSoftware)
                     {
                         double? rawTarget;
                         if (forceAll) rawTarget = 100;
                         else if (boost) rawTarget = 100;
-                        else if (cc.Mode == FanMode.Manual)
+                        else if (eff.Mode == FanMode.Manual)
                         {
-                            rawTarget = cc.ManualPwm;
+                            rawTarget = eff.ManualPwm;
                             ch.OutPwm = null;
                         }
                         else
                         {
-                            double? t = cc.TempSource != null && snap.TempsByKey.TryGetValue(cc.TempSource, out var tv) ? tv : null;
-                            rawTarget = t.HasValue ? TunedCurve(ch, cc, t.Value, now) : ch.MinPwm;
+                            double? t = eff.TempSource != null && snap.TempsByKey.TryGetValue(eff.TempSource, out var tv) ? tv : null;
+                            rawTarget = t.HasValue ? TunedCurve(ch, eff, t.Value, now) : ch.MinPwm;
                         }
 
                         if (rawTarget.HasValue)
                         {
                             double want = rawTarget.Value;
-                            double low = Math.Max(ch.MinPwm, Math.Max(0, Math.Min(100, cc.MinPct)));
+                            double low = Math.Max(ch.MinPwm, Math.Max(0, Math.Min(100, eff.MinPct)));
                             double target = want <= 0.5 ? 0 : Math.Clamp(Math.Round(want), low, ch.MaxPwm);
                             // 主板通道安全下限：无论手动还是曲线，都不向主板风扇/水泵下发停转指令
                             if (sioFan && target < 30 && !forceAll && !boost) target = Math.Min(100, Math.Max(30, ch.MinPwm));
@@ -1086,12 +1182,7 @@ public sealed class FanService : IDisposable
                 snap.Error = ex.Message;
             }
         }
-        if (_alarmJustCleared)
-        {
-            _alarmJustCleared = false;
-            foreach (var ch in _channels) { ch.OutPwm = null; ch.HasPending = false; }
-        }
-
+        
         // 历史曲线
         if (snap.CpuTemp.HasValue)
         {
@@ -1139,6 +1230,7 @@ public sealed class FanService : IDisposable
         foreach (var ch in _channels)
         {
             var cc = GetCfg(ch);
+            var eff = EffectiveCfg(ch, cc);
             snap.Channels.Add(new ChannelView
             {
                 Id = ch.Id,
@@ -1150,21 +1242,18 @@ public sealed class FanService : IDisposable
                 Pwm = ch.Pwm,
                 MinPwm = ch.MinPwm,
                 MaxPwm = ch.MaxPwm,
-                Mode = cc.Mode,
-                TempSource = cc.TempSource,
+                Mode = eff.Mode,
+                TempSource = eff.TempSource,
                 TargetPwm = ch.TargetPwm,
-                AlarmOverride = _alarmActive && ch.HasControl,
                 RpmHistory = ch.RpmHistory.ToArray()
             });
         }
 
         snap.ActivePreset = _cfg.ActivePreset;
-        snap.CsvLogging = _cfg.LogCsv;
-        snap.BoostActive = boost;
+                snap.BoostActive = boost;
         snap.BoostRemainingSec = BoostRemainingSec;
 
-        if (_cfg.LogCsv) WriteCsv(snap);
-
+        
         Latest = snap;
         WriteStatus(snap);
         try { SnapshotReady?.Invoke(snap); } catch { }
@@ -1264,14 +1353,30 @@ public sealed class FanService : IDisposable
         return next;
     }
 
+    private static void ResetCurveStateCore(Channel ch)
+    {
+        if (ch == null) return;
+        ch.OutPwm = null;
+        ch.HasPending = false;
+        ch.LastChangeTemp = double.NaN;
+    }
+
     public void ResetCurveState(string id)
     {
-        if (_channelById.TryGetValue(id, out var ch))
+        if (string.Equals(id, GlobalScope, StringComparison.OrdinalIgnoreCase))
         {
-            ch.OutPwm = null;
-            ch.HasPending = false;
-            ch.LastChangeTemp = double.NaN;
+            foreach (var c in _channels) ResetCurveStateCore(c);
+            return;
         }
+        if (_channelById.TryGetValue(id, out var ch)) ResetCurveStateCore(ch);
+    }
+
+    public void SetGlobalControl(bool on)
+    {
+        _cfg.GlobalControl = on;
+        if (on) EnsureGlobalConfig();
+        foreach (var ch in _channels) ResetCurveStateCore(ch);
+        Kick();
     }
 
     // ---------- 加速 Boost ----------
@@ -1373,7 +1478,7 @@ public sealed class FanService : IDisposable
                 topMemProcess = s.TopMemProcess,
                 topDiskReadProcess = s.TopDiskReadProcess,
                 topDiskWriteProcess = s.TopDiskWriteProcess,
-                alarm = s.AlarmActive,
+                alarm = false,
                 boost = s.BoostActive,
                 boostRemainingSec = s.BoostRemainingSec,
                 preset = s.ActivePreset,
@@ -1399,79 +1504,26 @@ public sealed class FanService : IDisposable
         }
     }
 
-    private void WriteCsv(SensorSnapshot s)
-    {
-        try
-        {
-            string day = s.Time.ToString("yyyyMMdd");
-            string header = "time,cpuTemp,cpuLoad,cpuPower,gpuTemp,gpuHotspot,gpuLoad,gpuPower,mbSystem,vrm,pch,memTemp," +
-                            "memUsedGB,memTotalGB,memCommitUsedGB,memCommitLimitGB,cpuVoltage,gpuVoltage," +
-                            string.Join(",", _channels.Select(c => c.Id.Replace(":", "_") + "_rpm," + c.Id.Replace(":", "_") + "_pwm"));
-            string path = Path.Combine(SettingsStore.LogDir, $"monitor-{day}.csv");
-            if (_logWriter == null || _logDay != day)
-            {
-                _logWriter?.Dispose();
-                Directory.CreateDirectory(SettingsStore.LogDir);
-                var baseName = $"monitor-{day}";
-                for (int i = 1; i <= 99; i++)
-                {
-                    string candidate = Path.Combine(SettingsStore.LogDir, i == 1 ? baseName + ".csv" : $"{baseName}-{i}.csv");
-                    if (!File.Exists(candidate)) { path = candidate; break; }
-                    try
-                    {
-                        using var sr = new StreamReader(new FileStream(candidate, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
-                        if (sr.ReadLine() == header) { path = candidate; break; }
-                    }
-                    catch { }
-                }
-                bool isNew = !File.Exists(path);
-                _logWriter = new StreamWriter(new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true };
-                _logDay = day;
-                if (isNew)
-                    _logWriter.WriteLine(header);
-            }
-            var inv = CultureInfo.InvariantCulture;
-            var parts = new List<string>
-            {
-                s.Time.ToString("yyyy-MM-dd HH:mm:ss", inv),
-                F(s.CpuTemp), F(s.CpuLoad), F(s.CpuPower),
-                F(s.GpuTemp), F(s.GpuHotspot), F(s.GpuLoad), F(s.GpuPower),
-                F(s.MbSystemTemp), F(s.VrmTemp), F(s.PchTemp), F(s.MemTemp),
-                F(s.MemUsedGB), F(s.MemTotalGB), F(s.MemCommitUsedGB), F(s.MemCommitLimitGB),
-                F(s.CpuVoltage), F(s.GpuVoltage)
-            };
-            foreach (var c in _channels)
-            {
-                parts.Add(F(c.Rpm));
-                parts.Add(F(c.Pwm));
-            }
-            _logWriter.WriteLine(string.Join(",", parts));
-
-            static string F(double? v) => v.HasValue ? v.Value.ToString("0.##", CultureInfo.InvariantCulture) : "";
-        }
-        catch
-        {
-            // 日志失败不影响监控
-        }
-    }
-
+    
     public void RestoreAllAuto()
     {
         if (_boostUntil.HasValue) { _boostUntil = null; _boostSnap = null; _boostPrevPreset = ""; }
+        _cfg.GlobalControl = false;
         foreach (var ch in _channels)
         {
             var cc = GetCfg(ch);
             cc.Mode = FanMode.Curve;
-            cc.Points = CurvePresets.Get("balanced");
+            cc.Points = GetPresetPoints("low", ch.Id);
             cc.TempSource = TempSources.DefaultFor(ch.Kind);
-            ch.OutPwm = null;
-            ResetCurveState(ch.Id);
+            ResetCurveStateCore(ch);
         }
         _cfg.ActivePreset = "";
+        _cfg.ActiveChannelPresets?.Clear();
+        _cfg.ActiveGlobalPreset = "";
         Kick();
     }
 
-    public void ApplyPreset(string key)
+    private void ExitBoostForManualPreset()
     {
         if (_boostUntil.HasValue)
         {
@@ -1479,42 +1531,86 @@ public sealed class FanService : IDisposable
             _boostUntil = null;
             _boostSnap = null;
         }
-        ApplyPresetCore(key);
+    }
+
+    /// <summary>把预设应用并选中到单个风扇通道（其他风扇不受影响）。</summary>
+    public void ApplyPresetToChannel(string channelId, string key)
+    {
+        string norm = CurvePresets.NormalizeKey(key);
+        if (string.IsNullOrEmpty(norm) || !_channelById.ContainsKey(channelId)) return;
+        ExitBoostForManualPreset();
+        ApplyChannelPresetCore(channelId, norm);
+        Kick();
+    }
+
+    private void ApplyChannelPresetCore(string channelId, string norm)
+    {
+        if (_channelById.TryGetValue(channelId, out var ch))
+        {
+            var cc = GetCfg(ch);
+            cc.Mode = FanMode.Curve;
+            cc.Points = GetPresetPoints(norm, channelId);
+            if (string.IsNullOrEmpty(cc.TempSource) || !TempSources.AllowedForKind(ch.Kind, cc.TempSource))
+                cc.TempSource = TempSources.DefaultFor(ch.Kind);
+            ResetCurveStateCore(ch);
+        }
+        _cfg.ActiveChannelPresets ??= new Dictionary<string, string>();
+        _cfg.ActiveChannelPresets[channelId] = norm;
+    }
+
+    /// <summary>把全局预设应用并选中到所有可控风扇。</summary>
+    public void ApplyGlobalPreset(string key)
+    {
+        string norm = CurvePresets.NormalizeKey(key);
+        if (string.IsNullOrEmpty(norm)) return;
+        ExitBoostForManualPreset();
+        var g = EnsureGlobalConfig();
+        g.Mode = FanMode.Curve;
+        g.Points = GetPresetPoints(norm, GlobalScope);
+        g.TempSource = TempSources.GlobalKey;
+        _cfg.GlobalControl = true;
+        _cfg.ActiveGlobalPreset = norm;
+        foreach (var ch in _channels) ResetCurveStateCore(ch);
+        Kick();
+    }
+
+    /// <summary>兼容外部 CLI/快捷调用：全局模式下应用全局预设，否则给每个风扇应用各自预设。</summary>
+    public void ApplyPreset(string key)
+    {
+        if (_cfg.GlobalControl)
+        {
+            ApplyGlobalPreset(key);
+            return;
+        }
+        ExitBoostForManualPreset();
+        string norm = CurvePresets.NormalizeKey(key);
+        if (string.IsNullOrEmpty(norm)) norm = "low";
+        foreach (var ch in _channels) ApplyChannelPresetCore(ch.Id, norm);
+        _cfg.ActivePreset = norm;
         Kick();
     }
 
     private void ApplyPresetCore(string key)
     {
+        string norm = CurvePresets.NormalizeKey(key);
+        bool isAuto = string.Equals(key, "auto", StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrEmpty(norm)) norm = "low";
         foreach (var ch in _channels)
         {
             if (!ch.HasControl) continue;
             var cc = GetCfg(ch);
-            ch.OutPwm = null;
-            ch.HasPending = false;
-            switch (key)
-            {
-                case "quiet":
-                case "balanced":
-                case "performance":
-                    cc.Mode = FanMode.Curve;
-                    cc.Points = CurvePresets.Get(key);
-                    cc.TempSource = TempSources.DefaultFor(ch.Kind);
-                    break;
-                case "full":
-                    cc.Mode = FanMode.Curve;
-                    cc.Points = new List<CurvePoint> { new(30, 100), new(95, 100) };
-                    break;
-                case "auto":
-                    cc.Mode = FanMode.Curve;
-                    cc.Points = CurvePresets.Get("balanced");
-                    break;
-            }
+            cc.Mode = FanMode.Curve;
+            cc.Points = GetPresetPoints(norm);
+            cc.TempSource = TempSources.DefaultFor(ch.Kind);
+            ResetCurveStateCore(ch);
         }
-        _cfg.ActivePreset = key == "auto" ? "" : key;
+        _cfg.ActivePreset = isAuto ? "" : norm;
     }
 
     public ChannelConfig GetConfig(string id)
     {
+        if (string.Equals(id, GlobalScope, StringComparison.OrdinalIgnoreCase))
+            return EnsureGlobalConfig();
         if (_channelById.TryGetValue(id, out var ch)) return GetCfg(ch);
         return new ChannelConfig();
     }
@@ -1558,7 +1654,6 @@ public sealed class FanService : IDisposable
             try { _gpuAdlx?.Dispose(); } catch { }
             _gpuAdlx = null;
             try { _computer.Close(); } catch { }
-            try { _logWriter?.Dispose(); } catch { }
-        }
+                    }
     }
 }

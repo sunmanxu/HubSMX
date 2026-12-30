@@ -12,7 +12,7 @@ public partial class PeripheralEditDialog : Window
     {
         ("鼠标", "鼠标"),
         ("键盘", "键盘"),
-        ("麦克风", "麦克风"),
+        ("麦克风", "麦克"),
         ("音频", "耳机/音频"),
         ("手柄", "手柄"),
         ("其他", "其他")
@@ -53,7 +53,8 @@ public partial class PeripheralEditDialog : Window
         string autoConn = string.IsNullOrWhiteSpace(_auto.Connection) ? "USB" : _auto.Connection.Trim();
         string autoName = string.IsNullOrWhiteSpace(_auto.Name) ? "外设" : _auto.Name.Trim();
 
-        TxtAutoInfo.Text = $"{autoName} · {autoKind} · {autoConn}";
+        string autoKindDisplay = autoKind == "麦克风" ? "麦克" : autoKind;
+        TxtAutoInfo.Text = $"{autoName} · {autoKindDisplay} · {autoConn}";
         EdName.Text = !string.IsNullOrWhiteSpace(ov.Name) ? ov.Name.Trim() : autoName;
         TxtNameHint.Text = "留空使用原始名称：" + autoName;
         _kind = !string.IsNullOrWhiteSpace(ov.Kind) ? ov.Kind.Trim() : autoKind;

@@ -14,6 +14,10 @@ public sealed class CurveGraph : FrameworkElement
     public bool Interactive = true;
     public double? LiveTemp;
     public double? LivePwm;
+    public Brush LiveColor = UiPalette.Warn;
+    public double? LiveTemp2;
+    public double? LivePwm2;
+    public Brush LiveColor2 = UiPalette.Ok;
     public Brush Accent = UiPalette.Accent;
     public event Action PointsChanged;
     public event Action SelectionChanged;
@@ -216,16 +220,19 @@ public sealed class CurveGraph : FrameworkElement
         pen.Freeze();
         dc.DrawGeometry(null, pen, line);
 
-        // 实时工作点
-        if (LiveTemp.HasValue && LivePwm.HasValue)
+        // 实时工作点（全局模式可同时画 CPU 封装与显卡核心两个点）
+        void DrawLivePoint(double? lt, double? lp, Brush color, double dashOffset)
         {
-            var lp = Map(LiveTemp.Value, LivePwm.Value);
-            var dash = new DashStyle(new double[] { 3, 3 }, 0);
-            var lpen = new Pen(UiPalette.Frozen("#99E09A3A"), 1.2) { DashStyle = dash };
+            if (!lt.HasValue || !lp.HasValue) return;
+            var lpPos = Map(lt.Value, lp.Value);
+            var dash = new DashStyle(new double[] { 3, 3 }, dashOffset);
+            var lpen = new Pen(color, 1.2) { DashStyle = dash };
             lpen.Freeze();
-            dc.DrawLine(lpen, new Point(lp.X, r.Top), new Point(lp.X, r.Bottom));
-            dc.DrawEllipse(UiPalette.Warn, null, lp, 4.5, 4.5);
+            dc.DrawLine(lpen, new Point(lpPos.X, r.Top), new Point(lpPos.X, r.Bottom));
+            dc.DrawEllipse(color, null, lpPos, 4.5, 4.5);
         }
+        DrawLivePoint(LiveTemp, LivePwm, LiveColor, 0);
+        DrawLivePoint(LiveTemp2, LivePwm2, LiveColor2, 3);
 
         // 控制点
         for (int i = 0; i < Points.Count; i++)
@@ -302,20 +309,7 @@ public sealed class CurveGraph : FrameworkElement
         InvalidateVisual();
     }
 
-    protected override void OnMouseRightButtonDown(MouseButtonEventArgs e)
-    {
-        if (!Interactive || Points.Count <= 2) return;
-        var pos = e.GetPosition(this);
-        int hit = Hit(pos);
-        if (hit < 0) return;
-        Points.RemoveAt(hit);
-        _selected = Math.Min(hit, Points.Count - 1);
-        InvalidateVisual();
-        PointsChanged?.Invoke();
-        SelectionChanged?.Invoke();
-        e.Handled = true;
-    }
-
+    
     protected override void OnMouseMove(MouseEventArgs e)
     {
         if (_drag < 0) return;

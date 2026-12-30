@@ -12,3 +12,4 @@ backups/
 /*.png
 /*.diag.txt
 settings.*.bak.json
+/dist-installer/

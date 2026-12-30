@@ -58,7 +58,7 @@ CPU / GPU 双卡片、屏幕亮度、多指标趋势图、内嵌式风扇曲线�
 
 - 支持主板 SuperIO 风扇接口与显卡风扇：自动、手动、曲线三种模式。
 - 曲线编辑器内嵌在主面板卡片中，支持加点、拖点、精确输入，以及迟滞、响应、步进、起转、停转、最低占空比、回避共振区间等高级调校。
-- 一键预设：静音 / 均衡 / 性能 / 全速，以及「全速 15 分钟」临时 Boost，到点自动恢复原配置。
+- 预设内置于风扇控制标题行：静音 / 低速 / 高速三档。默认按风扇独立维护曲线：选中 CPU Fan 调整节点后点「保存预设」，只更新 CPU Fan 当前预设，不影响其他风扇；每个风扇可各自选择静音 / 低速 / 高速。拖动或用输入框修改节点后编辑器右侧「保存预设」会亮起，点击即可覆盖保存到当前已选预设。另有「全局控制」按钮：启用后一套曲线统一控制全部风扇，按 CPU 封装与显卡核心的较高温度调节，并在曲线盘内同时显示两个实时温度点。内置默认曲线覆盖静音到高负载，85°C 保底拉满。另支持全速 15 分钟 Boost，到点自动恢复原配置。
 - 高温保护：超过设定阈值自动全速并提醒，温度回落自动恢复。
 - 主板 SuperIO 控制依赖 PawnIO 驱动（LibreHardwareMonitorLib），程序需要管理员权限运行。
 
@@ -101,16 +101,28 @@ CPU / GPU 双卡片、屏幕亮度、多指标趋势图、内嵌式风扇曲线�
 ```powershell
 HubSMX.exe --panel
 HubSMX.exe --status
-HubSMX.exe --preset=quiet|balanced|performance|full|auto
+HubSMX.exe --preset=quiet|low|high|auto
 HubSMX.exe --boost=15
 HubSMX.exe --tray
 ```
 
 ## 下载与安装
 
+### 标准安装版（推荐）
+
+前往 [Releases](https://github.com/sunmanxu/HubSMX/releases/latest) 下载 `HubSMX-Setup-v*-win-x64.exe`，双击按向导安装即可：
+
+- 默认安装到 `E:\Program Files\HubSMX`（也可在安装向导中修改目录），无需单独安装 .NET 运行时。
+- 自动创建开始菜单快捷方式、桌面快捷方式和卸载程序，可在「设置 → 应用」中正常卸载。
+- 安装时可选是否开启「登录 Windows 后自动在托盘运行」。
+- 覆盖安装会自动结束正在运行的 HubSMX；配置与状态仍保存在 `%LOCALAPPDATA%\HubSMX\`，升级不丢配置。
+- 程序需要管理员权限以访问主板 SuperIO；首次使用若缺少 PawnIO 驱动，请按程序提示或参考 LibreHardwareMonitor 说明安装。
+
+### 免安装便携版
+
 1. 前往 [Releases](https://github.com/sunmanxu/HubSMX/releases/latest) 下载最新版 `HubSMX-v*-win-x64.zip`。
 2. 解压到任意目录，运行 `HubSMX.exe`（发布包为 x64 自包含版本，无需单独安装 .NET 运行时）。
-3. 程序需要管理员权限以访问主板 SuperIO；首次使用若缺少 PawnIO 驱动，请按程序提示或参考 LibreHardwareMonitor 说明安装。
+3. 首次使用若缺少 PawnIO 驱动，请按程序提示或参考 LibreHardwareMonitor 说明安装。
 4. 配置与状态保存在 `%LOCALAPPDATA%\HubSMX\`。
 
 ### 系统要求
@@ -131,7 +143,19 @@ dotnet publish src\HubSMX\HubSMX.csproj -c Release -r win-x64 --self-contained f
 
 # 自包含单包发布（GitHub Release 同款）
 dotnet publish src\HubSMX\HubSMX.csproj -c Release -r win-x64 --self-contained true -o dist-standalone
+
+# 生成增量更新包（旧版完整包 → 新版完整包，随 GitHub Release 一同上传）
+powershell -ExecutionPolicy Bypass -File tools\make-delta.ps1 `
+  -OldZip .\HubSMX-v1.0.2-win-x64.zip `
+  -NewZip .\HubSMX-v1.0.3-win-x64.zip
+
+# 生成标准安装程序（Inno Setup 6，默认安装 E:\Program Files\HubSMX）
+powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 ```
+
+`build-installer.ps1` 会自动读取 `HubSMX.csproj` 的版本号、执行自包含发布，并输出 `dist-installer\HubSMX-Setup-v版本-win-x64.exe`。Inno Setup 默认路径为 `E:\Program Files\Inno Setup 6\ISCC.exe`，可用 `-IsccPath` 指定。
+
+新版 Release 同时上传完整包 `HubSMX-v*-win-x64.zip` 和增量包 `HubSMX-delta-v旧版-to-v新版-win-x64.zip` 后，客户端会自动识别并使用匹配当前版本的增量包；找不到匹配的增量包时回退下载完整包。增量更新仍需退出并重启 HubSMX，不是不重启的热更新。
 
 ## 文档
 
@@ -140,4 +164,4 @@ dotnet publish src\HubSMX\HubSMX.csproj -c Release -r win-x64 --self-contained t
 
 ## 版本
 
-当前版本：`v1.0.2`
+当前版本：`v1.0.3`

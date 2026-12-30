@@ -47,7 +47,7 @@ public static class Program
         {
             try
             {
-                File.AppendAllText(Path.Combine(SettingsStore.DataDir, "error.log"), $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {e.Exception}\n");
+                LogUtil.WriteError("UI", e.Exception);
             }
             catch { }
             e.Handled = true;

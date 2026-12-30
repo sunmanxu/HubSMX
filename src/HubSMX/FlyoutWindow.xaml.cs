@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -6,9 +6,11 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
@@ -28,15 +30,18 @@ public partial class FlyoutWindow : Window
         // 单个风扇卡片内嵌的曲线编辑器（按当前选中的风扇切换）
         public WrapPanel FanTabs, SrcWrap;
         public string FanTabOrderKey = "";
+        public string FanTabStyleKey = "";
         public readonly Dictionary<string, Button> FanTabButtons = new();
+        public Button BtnFanEdit;
         public StackPanel CurvePanel;
         public CurveGraph Graph;
-        public TextBlock TxtCurveLive;
+        public TextBlock TxtCurveLive, TxtGlobalTemps;
         public TextBox EdT, EdP;
-        public Button BtnDel;
+        public Button BtnDel, BtnSavePreset, BtnGlobal, BtnFanProtect;
         public readonly Dictionary<string, Button> SrcButtons = new();
-        public readonly Dictionary<string, Button> TplButtons = new();
     }
+
+    private const string GlobalFanId = FanService.GlobalScope;
 
     private readonly FanService _svc;
     private readonly AppConfig _cfg;
@@ -52,20 +57,49 @@ public partial class FlyoutWindow : Window
     private readonly Dictionary<string, TextBlock> _taskbarItemValueTexts = new();
     private ChannelUi _fanUi;
     private string _selectedFanId = "";
-    private bool _showHiddenFans;
-    private readonly Dictionary<string, Button> _presetButtons = new();
+    private bool _fanEditing;
+        private readonly Dictionary<string, Button> _presetButtons = new();
+    private readonly Dictionary<string, Button> _powerButtons = new();
+    private string _activePowerKey = "";
+    private readonly DispatcherTimer _gpuPowerApplyTimer = new() { Interval = TimeSpan.FromMilliseconds(280) };
+    private int _gpuPowerMin = -55, _gpuPowerMax = 9, _gpuPowerCur = -42;
+    private bool _gpuPowerRawIsPercent;
+    private double _gpuPowerRawMin = 100, _gpuPowerRawMax = 240, _gpuPowerRawDefault = 220;
+    private bool _gpuPowerReady;
+    private bool _gpuPowerApplying;
+    private bool _gpuPowerQuerying;
+    private DateTime _lastGpuPowerSyncUtc = DateTime.MinValue;
     private readonly Dictionary<string, Button> _chartButtons = new();
+    private readonly Dictionary<int, Button> _chartRangeButtons = new();
     private string _chartMode = "temp";
+    private int _chartMinutes = 10;
     private bool _isInside;
     private DateTime _lastInside = DateTime.MinValue;
     private DateTime _lastTrayHover = DateTime.MinValue;
     private bool _reallyClose;
     private bool _userMoved;
+    private bool _freeMove;
     private DateTime _graceUntil = DateTime.MinValue;
     private bool _resizing;
     private System.Drawing.Point _resizeStartMouse;
     private double _resizeStartHeight, _resizeBottom;
     private bool _syncingCurveEdit;
+    private readonly HashSet<string> _hiddenCards = new(StringComparer.OrdinalIgnoreCase);
+    private bool _revealHidden;
+    private Popup _hiddenTip;
+    private ContextMenu _cardMenu;
+    private ClickOutsideDismiss _hiddenTipDismiss;
+    private DispatcherTimer _hiddenTipTimer;
+    private string _periphUiSig = "";
+    private static readonly Brush PeriphSubBrush = UiPalette.Frozen("#8795A8");
+    private static readonly Brush PeriphDimBrush = UiPalette.Frozen("#5D6B7E");
+    private static readonly Brush PeriphNameBrush = UiPalette.Frozen("#E9EEF6");
+    private static readonly Brush PeriphConn2gBrush = UiPalette.Frozen("#57A9FF");
+    private static readonly Brush PeriphConnBtBrush = UiPalette.Frozen("#4FC3F7");
+    private static readonly Brush PeriphConnWirelessBrush = UiPalette.Frozen("#3DDC97");
+    private static readonly Brush PeriphBatChargeBrush = UiPalette.Frozen("#3DDC97");
+    private static readonly Brush PeriphBatLowBrush = UiPalette.Frozen("#FF6B6B");
+    private static readonly Brush PeriphBatMidBrush = UiPalette.Frozen("#FFD166");
 
     // ---- 屏幕亮度（DDC/CI）----
     private BrightnessService _brightness;
@@ -84,8 +118,11 @@ public partial class FlyoutWindow : Window
     private DashboardWindow _dashboard;
 
     public bool HasVisibleOverlay => IsVisible || (_dashboard != null && _dashboard.IsVisible);
-    private DateTime _lastPeriphUiTime = DateTime.MinValue;
+    private DateTime _lastBatterySnapTime = DateTime.MinValue;
+    private readonly HashSet<string> _lowBatteryNotified = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DispatcherTimer _batteryTimer = new() { Interval = TimeSpan.FromSeconds(10) };
     private bool _checkingUpdate;
+    private string _lastNotifiedUpdateVersion = "";
 
     // ---- 显示器切换 / 每显示器 DPI 工作区（避开 WPF SystemParameters.WorkArea 的过期缓存）----
     private readonly DispatcherTimer _dispRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
@@ -146,22 +183,27 @@ public partial class FlyoutWindow : Window
         _save = save;
         _exit = exit;
         InitializeComponent();
+        if (_cfg.HiddenCards != null)
+            foreach (string k in _cfg.HiddenCards) if (!string.IsNullOrWhiteSpace(k)) _hiddenCards.Add(k);
 
         try
         {
             TxtVersion.Text = "v" + UpdateService.CurrentVersion;
-            TxtUpdateStatus.Text = $"当前 v{UpdateService.CurrentVersion} · 启动时自动检查更新";
         }
         catch { }
 
         try
         {
             UpdateService.Checked += OnUpdateChecked;
+            UpdateService.StateChanged += OnUpdateStateChanged;
             Closed += (_, __) =>
             {
                 try { UpdateService.Checked -= OnUpdateChecked; } catch { }
+                try { UpdateService.StateChanged -= OnUpdateStateChanged; } catch { }
             };
+            UpdateProgressTrack.SizeChanged += (_, __) => UpdateUpdateProgressWidth();
             ApplyDownloadCount(UpdateService.LastResult);
+            RefreshUpdateCard();
         }
         catch { }
 
@@ -173,23 +215,34 @@ public partial class FlyoutWindow : Window
         SparkGpu.FixedMin = 20; SparkGpu.FixedMax = 105;
 
         _presetButtons["quiet"] = BtnPQuiet;
-        _presetButtons["balanced"] = BtnPBalanced;
-        _presetButtons["performance"] = BtnPPerf;
-        _presetButtons["full"] = BtnPFull;
+        _presetButtons["low"] = BtnPLow;
+        _presetButtons["high"] = BtnPHigh;
+
+        _powerButtons["low"] = BtnPowerLow;
+        _powerButtons["restore"] = BtnPowerRestore;
+        _powerButtons["ultimate"] = BtnPowerUltimate;
 
         _chartButtons["temp"] = BtnChartTemp;
         _chartButtons["power"] = BtnChartPower;
         _chartButtons["net"] = BtnChartNet;
         _chartButtons["disk"] = BtnChartDisk;
         _chartButtons["mem"] = BtnChartMem;
+        _chartRangeButtons[10] = BtnRange10;
+        _chartRangeButtons[30] = BtnRange30;
+        _chartRangeButtons[60] = BtnRange60;
+        _chartMinutes = NormalizeChartMinutes(_cfg.ChartMinutes);
+        ApplyChartRangeUi();
         UpdateChartTabs();
-
         InitSettingsUi();
+        ApplyCardVisibilityUi();
         InitBrightnessUi();
+        try { InitGpuPowerUi(); } catch { }
         UpdateTitleButtons();
 
         // 外设识别后台服务；全屏悬浮看板按配置恢复（默认关闭）
         try { _periph = new PeripheralService(); } catch { }
+        _batteryTimer.Tick += (_, __) => { try { CheckLowBatteryAlerts(); } catch { } };
+        _batteryTimer.Start();
         try { _fps = new FpsService(); } catch { }
         if (_cfg.FullscreenDashboard)
         {
@@ -224,6 +277,7 @@ public partial class FlyoutWindow : Window
             UiTicks++;
             try { if (IsVisible) { RefreshFromLatest(false); UpdatePeripheralUi(); } }
             catch (Exception ex) { LastUiError = ex.ToString(); }
+            try { CheckLowBatteryAlerts(); } catch { }
             // 面板可见期间定时回读 DDC/CI 亮度，跟随其它程序（如 MovieSMX 播放页）的硬件亮度修改；
             // 拖动/待写入/刚写入时由 SyncBrightnessFromHardware 内部跳过，只更新界面不回写硬件。
             try
@@ -232,6 +286,41 @@ public partial class FlyoutWindow : Window
                 {
                     _lastBrightSyncUtc = DateTime.UtcNow;
                     SyncBrightnessFromHardware();
+                }
+            }
+            catch { }
+            // 面板可见期间回读显卡功耗上限，跟随 NVIDIA App / 其它工具的外部修改
+            try
+            {
+                if (IsVisible && _gpuPowerReady && !_gpuPowerApplying && !_gpuPowerQuerying && !SlGpuPower.Dragging &&
+                    (DateTime.UtcNow - _lastGpuPowerSyncUtc).TotalMilliseconds >= 2000)
+                {
+                    _lastGpuPowerSyncUtc = DateTime.UtcNow;
+                    _gpuPowerQuerying = true;
+                    _ = Task.Run(() =>
+                    {
+                        GpuPowerInfo info = null;
+                        try { info = GpuPowerService.Query(); } catch { }
+                        try
+                        {
+                            Dispatcher.BeginInvoke(new Action(() =>
+                            {
+                                _gpuPowerQuerying = false;
+                                if (!_gpuPowerReady || _gpuPowerApplying || SlGpuPower.Dragging) return;
+                                if (info == null || !info.Ok) return;
+                                int cur = GpuPowerToDisplayPercent(info, info.Current);
+                                cur = Math.Clamp(cur, _gpuPowerMin, _gpuPowerMax);
+                                if (cur != _gpuPowerCur)
+                                {
+                                    _gpuPowerCur = cur;
+                                    SlGpuPower.Value = cur;
+                                    UpdateGpuPowerTexts(cur);
+                                    SlGpuPower.InvalidateVisual();
+                                }
+                            }));
+                        }
+                        catch { _gpuPowerQuerying = false; }
+                    });
                 }
             }
             catch { }
@@ -269,7 +358,7 @@ public partial class FlyoutWindow : Window
         if (!activate && TaskbarStrip.IsForegroundFullscreen()) return;
         if (!IsVisible)
         {
-            _userMoved = false;
+            if (!_freeMove) _userMoved = false;
             Opacity = 0;
             // 悬停展开时不要抢焦点：抢焦点会触发 Deactivated 并把系统托盘提示关掉，导致面板被反复收起/弹出
             ShowActivated = activate;
@@ -297,6 +386,7 @@ public partial class FlyoutWindow : Window
         _graceUntil = DateTime.Now.AddMilliseconds(activate ? 1600 : 500);
         _trimTimer.Stop();
         RefreshFromLatest(true);
+        RefreshPowerPlanUi();
         UpdatePeripheralUi();
         _uiTimer.Start();
         _hideTimer.Start();
@@ -310,9 +400,12 @@ public partial class FlyoutWindow : Window
     public void HideFlyout()
     {
         if (!IsVisible) return;
+        CloseHiddenTip();
+        try { if (_cardMenu != null && _cardMenu.IsOpen) _cardMenu.IsOpen = false; } catch { }
         _uiTimer.Stop();
         _hideTimer.Stop();
-        _userMoved = false;
+        _fanEditing = false;
+        if (!_freeMove) _userMoved = false;
         Hide();
         _trimTimer.Stop();
         _trimTimer.Start();
@@ -322,6 +415,7 @@ public partial class FlyoutWindow : Window
     {
         _reallyClose = true;
         try { _brightTimer.Stop(); } catch { }
+        try { _batteryTimer.Stop(); } catch { }
         try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { }
         try { _brightness?.Dispose(); } catch { }
         try { _fps?.Dispose(); } catch { }
@@ -420,6 +514,12 @@ public partial class FlyoutWindow : Window
         // 进入全屏游戏/全屏视频后自动收起面板，避免悬停面板挡在游戏画面上
         if (TaskbarStrip.IsForegroundFullscreen()) { HideFlyout(); return; }
         if (DateTime.Now < _graceUntil) return;
+        // 卡片右键菜单是独立弹出层，鼠标移入菜单时主窗口会收到 MouseLeave，不能因此自动收起
+        if (_cardMenu != null && _cardMenu.IsOpen)
+        {
+            _lastInside = DateTime.Now;
+            return;
+        }
         if (_isInside || IsMouseOver)
         {
             _lastInside = DateTime.Now;
@@ -660,6 +760,7 @@ public partial class FlyoutWindow : Window
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        if (!_freeMove) return;
         if (e.ButtonState == MouseButtonState.Pressed)
         {
             _userMoved = true;
@@ -669,6 +770,24 @@ public partial class FlyoutWindow : Window
     }
 
     // ---------- 顶栏按钮 ----------
+
+    private void BtnUnlock_Click(object sender, RoutedEventArgs e)
+    {
+        _freeMove = !_freeMove;
+        _lastInside = DateTime.Now;
+        if (_freeMove)
+        {
+            // 解锁后保留当前位置，刷新/改尺寸时不弹回右下角
+            _userMoved = true;
+        }
+        else
+        {
+            // 重新锁定：回归原本的右下角（托盘附近）位置
+            _userMoved = false;
+            PositionNearTray();
+        }
+        UpdateTitleButtons();
+    }
 
     private void BtnPin_Click(object sender, RoutedEventArgs e)
     {
@@ -693,6 +812,20 @@ public partial class FlyoutWindow : Window
 
     private void UpdateTitleButtons()
     {
+        if (_freeMove)
+        {
+            BtnUnlock.Background = UiPalette.AccentSoft;
+            BtnUnlock.Foreground = UiPalette.Accent;
+            BtnUnlock.Content = "\uE785";
+            BtnUnlock.ToolTip = "已解锁位置 · 拖动顶栏移动，点击重新锁定并回到右下角";
+        }
+        else
+        {
+            BtnUnlock.Background = Brushes.Transparent;
+            BtnUnlock.Foreground = UiPalette.Sub;
+            BtnUnlock.Content = "\uE72E";
+            BtnUnlock.ToolTip = "已锁定位置 · 点击解锁后可拖动顶栏移动";
+        }
         if (_cfg.Pinned)
         {
             BtnPin.Background = UiPalette.AccentSoft;
@@ -704,7 +837,222 @@ public partial class FlyoutWindow : Window
             BtnPin.Foreground = UiPalette.Sub;
         }
         BtnExpand.Content = _cfg.Expanded ? "\uE923" : "\uE922";
-        BtnExpand.ToolTip = _cfg.Expanded ? "还原（收起空余接口）" : "展开（显示全部风扇接口）";
+        bool hasHiddenChannels = _cfg.HiddenChannels != null && _cfg.HiddenChannels.Count > 0;
+        BtnExpand.ToolTip = _cfg.Expanded
+            ? "还原（收起已隐藏的风扇接口）"
+            : (hasHiddenChannels ? "展开（临时显示已隐藏的风扇接口）" : "展开（显示全部风扇接口）");
+        if (_revealHidden)
+        {
+            BtnEye.Background = UiPalette.AccentSoft;
+            BtnEye.Foreground = UiPalette.Accent;
+            BtnEye.Content = "\uE890";
+            BtnEye.ToolTip = "正在显示被隐藏的卡片 · 右键卡片可取消隐藏；点击关闭后其余隐藏卡片重新隐藏";
+        }
+        else
+        {
+            BtnEye.Background = Brushes.Transparent;
+            BtnEye.Foreground = UiPalette.Sub;
+            BtnEye.Content = "\uED1A";
+            BtnEye.ToolTip = "显示被右键隐藏的卡片";
+        }
+    }
+
+    private void BtnEye_Click(object sender, RoutedEventArgs e)
+    {
+        _revealHidden = !_revealHidden;
+        UpdateTitleButtons();
+        ApplyCardVisibilityUi();
+        ScheduleReposition();
+    }
+
+    private void Card_RightClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not string key) return;
+        e.Handled = true;
+        string menuKey = key;
+        bool hidden = _hiddenCards.Contains(menuKey);
+        var header = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        header.Children.Add(new TextBlock
+        {
+            Text = hidden ? "\uE890" : "\uED1A",
+            FontFamily = new FontFamily("Segoe MDL2 Assets"),
+            FontSize = 12,
+            Foreground = hidden ? UiPalette.Ok : UiPalette.Sub,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        });
+        header.Children.Add(new TextBlock
+        {
+            Text = hidden ? "取消隐藏此卡片" : "隐藏此卡片",
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        var item = new MenuItem
+        {
+            Header = header,
+            Style = (Style)FindResource("CardMenuItem")
+        };
+        item.Click += (_, __) => SetCardHidden(menuKey, !_hiddenCards.Contains(menuKey));
+        var menu = new ContextMenu
+        {
+            Style = (Style)FindResource("CardContextMenu"),
+            PlacementTarget = fe,
+            Placement = PlacementMode.MousePoint
+        };
+        menu.Items.Add(item);
+        if (_cardMenu != null && _cardMenu.IsOpen) _cardMenu.IsOpen = false;
+        _cardMenu = menu;
+        ClickOutsideDismiss dismiss = null;
+        menu.Opened += (_, __) =>
+        {
+            try
+            {
+                dismiss?.Dispose();
+                dismiss = new ClickOutsideDismiss(
+                    () => (PresentationSource.FromVisual(menu) as HwndSource)?.Handle ?? IntPtr.Zero,
+                    () => { try { if (menu.IsOpen) menu.IsOpen = false; } catch { } });
+            }
+            catch { }
+        };
+        menu.Closed += (_, __) =>
+        {
+            try { dismiss?.Dispose(); } catch { }
+            dismiss = null;
+            if (ReferenceEquals(_cardMenu, menu)) _cardMenu = null;
+            _lastInside = DateTime.Now;
+        };
+        menu.IsOpen = true;
+    }
+
+    private void SetCardHidden(string key, bool hide)
+    {
+        if (hide)
+        {
+            _hiddenCards.Add(key);
+            _cfg.HiddenCards = _hiddenCards.ToList();
+            _save();
+            ApplyCardVisibilityUi();
+            ScheduleReposition();
+            ShowHiddenTip();
+        }
+        else
+        {
+            if (_hiddenCards.Remove(key))
+            {
+                _cfg.HiddenCards = _hiddenCards.ToList();
+                _save();
+                ApplyCardVisibilityUi();
+                ScheduleReposition();
+            }
+        }
+    }
+
+    private void ShowHiddenTip()
+    {
+        if (_hiddenTip == null)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(new TextBlock
+            {
+                Text = "\uED1A",
+                FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                FontSize = 10.5,
+                Foreground = UiPalette.Accent,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0)
+            });
+            row.Children.Add(new TextBlock
+            {
+                Text = "卡片已收起",
+                FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI"),
+                FontSize = 10.5,
+                Foreground = UiPalette.Sub,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            row.Children.Add(new TextBlock
+            {
+                Text = " · ",
+                FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI"),
+                FontSize = 10.5,
+                Foreground = UiPalette.Sub,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            row.Children.Add(new TextBlock
+            {
+                Text = "点眼睛恢复",
+                FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI"),
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiPalette.Text,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var pill = new Border
+            {
+                Background = UiPalette.Frozen("#141D2B"),
+                BorderBrush = UiPalette.Frozen("#33475F"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(9, 5, 10, 5),
+                Child = row
+            };
+            var arrow = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M 0,6 L 5,0 L 10,6 Z"),
+                Fill = UiPalette.Frozen("#33475F"),
+                Width = 10,
+                Height = 6,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Stretch = Stretch.None
+            };
+            var shell = new Grid();
+            shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(6) });
+            shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            shell.Children.Add(arrow);
+            Grid.SetRow(pill, 1);
+            shell.Children.Add(pill);
+            shell.Effect = new DropShadowEffect { BlurRadius = 12, ShadowDepth = 2, Opacity = 0.42, Color = Colors.Black };
+            _hiddenTip = new Popup
+            {
+                PlacementTarget = BtnEye,
+                Placement = PlacementMode.Bottom,
+                VerticalOffset = 4,
+                AllowsTransparency = true,
+                StaysOpen = true,
+                IsHitTestVisible = false,
+                Child = shell
+            };
+            _hiddenTipTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.6) };
+            _hiddenTipTimer.Tick += (_, __) =>
+            {
+                _hiddenTipTimer.Stop();
+                CloseHiddenTip();
+            };
+        }
+        if (_hiddenTip.Child is FrameworkElement fe && BtnEye != null)
+        {
+            fe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            double w = fe.DesiredSize.Width;
+            double bw = BtnEye.ActualWidth > 0 ? BtnEye.ActualWidth : 28;
+            _hiddenTip.HorizontalOffset = (bw - w) / 2.0;
+        }
+        _hiddenTip.IsOpen = true;
+        _hiddenTipTimer.Stop();
+        _hiddenTipTimer.Start();
+        try
+        {
+            _hiddenTipDismiss?.Dispose();
+            // 气泡本身不接收鼠标，点屏幕任意位置（包括气泡位置）都立即收起
+            _hiddenTipDismiss = new ClickOutsideDismiss(null, CloseHiddenTip, anyClick: true);
+        }
+        catch { }
+    }
+
+    private void CloseHiddenTip()
+    {
+        try { _hiddenTipTimer?.Stop(); } catch { }
+        try { _hiddenTipDismiss?.Dispose(); } catch { }
+        _hiddenTipDismiss = null;
+        try { if (_hiddenTip != null) _hiddenTip.IsOpen = false; } catch { }
     }
 
     private void ScheduleReposition()
@@ -747,7 +1095,18 @@ public partial class FlyoutWindow : Window
         var s = _svc.Latest;
         if (s == null || !s.Ready)
         {
-            TxtStatus.Text = "正在读取传感器…";
+            if (!string.IsNullOrEmpty(s?.Error))
+            {
+                StatusDot.Fill = UiPalette.Hot;
+                TxtStatus.Text = "传感器读取失败：" + ErrorText.Friendly(s.Error);
+                TxtStatus.ToolTip = s.Error;
+                LogUtil.WriteErrorDedup("sensor", s.Error);
+            }
+            else
+            {
+                TxtStatus.Text = "正在读取传感器…";
+                TxtStatus.ToolTip = null;
+            }
             return;
         }
         if (!force && ReferenceEquals(s, _lastRenderedSnapshot)) return;
@@ -757,6 +1116,9 @@ public partial class FlyoutWindow : Window
         TxtCpuModel.ToolTip = TxtCpuModel.Text;
         TxtGpuModel.Text = _svc.GpuName ?? "GPU";
         TxtGpuModel.ToolTip = TxtGpuModel.Text;
+        string gpuPowerModel = _svc.GpuName ?? "";
+        TxtGpuPowerModel.Text = gpuPowerModel;
+        TxtGpuPowerModel.ToolTip = gpuPowerModel;
 
         SetTempTile(s.CpuTemp, TxtCpuTemp, SparkCpu, s.CpuTempHistory);
         TxtCpuSub.Text = JoinLines(
@@ -775,54 +1137,87 @@ public partial class FlyoutWindow : Window
 
         UpdateChart(s);
 
-        AlarmBar.Visibility = s.AlarmActive ? Visibility.Visible : Visibility.Collapsed;
-        if (s.AlarmActive) TxtAlarm.Text = "高温保护：" + s.AlarmText;
-
         var channels = s.Channels ?? new List<ChannelView>();
         bool hasAnyControl = channels.Any(c => c.CanControl);
+        bool globalMode = _cfg.GlobalControl;
         if (channels.Count > 0)
         {
-            if (string.IsNullOrEmpty(_selectedFanId) || !channels.Any(c => c.Id == _selectedFanId))
+            if (globalMode)
             {
-                ChannelView pick = null;
-                if (!string.IsNullOrEmpty(_cfg.SelectedFanId))
-                    pick = channels.FirstOrDefault(c => c.Id == _cfg.SelectedFanId);
-                pick ??= channels.FirstOrDefault(c => c.Kind == "cpu" && c.CanControl)
-                    ?? channels.FirstOrDefault(c => c.CanControl)
-                    ?? channels[0];
-                _selectedFanId = pick.Id;
-                _cfg.SelectedFanId = pick.Id;
+                _selectedFanId = GlobalFanId;
+            }
+            else
+            {
+                if (_selectedFanId == GlobalFanId) _selectedFanId = "";
+                if (string.IsNullOrEmpty(_selectedFanId) || !channels.Any(c => c.Id == _selectedFanId))
+                {
+                    ChannelView pick = null;
+                    if (!string.IsNullOrEmpty(_cfg.SelectedFanId) && _cfg.SelectedFanId != GlobalFanId)
+                        pick = channels.FirstOrDefault(c => c.Id == _cfg.SelectedFanId);
+                    pick ??= channels.FirstOrDefault(c => c.Kind == "cpu" && c.CanControl)
+                        ?? channels.FirstOrDefault(c => c.CanControl)
+                        ?? channels[0];
+                    _selectedFanId = pick.Id;
+                    _cfg.SelectedFanId = pick.Id;
+                }
+                if (!_fanEditing && !_cfg.Expanded && IsChannelHidden(_selectedFanId))
+                {
+                    var visibleCh = channels.Where(c => !IsChannelHidden(c.Id)).ToList();
+                    var pickVisible = visibleCh.FirstOrDefault(c => c.Kind == "cpu" && c.CanControl)
+                        ?? visibleCh.FirstOrDefault(c => c.CanControl)
+                        ?? visibleCh.FirstOrDefault();
+                    if (pickVisible != null)
+                    {
+                        _selectedFanId = pickVisible.Id;
+                        _cfg.SelectedFanId = pickVisible.Id;
+                        _save();
+                    }
+                    else
+                    {
+                        _cfg.GlobalControl = true;
+                        _cfg.SelectedFanId = GlobalFanId;
+                        _svc.SetGlobalControl(true);
+                        globalMode = true;
+                        _selectedFanId = GlobalFanId;
+                        _save();
+                    }
+                }
             }
             if (_fanUi == null)
             {
                 _fanUi = BuildCard(channels);
                 FanList.Children.Add(_fanUi.Card);
             }
-            var activeFan = channels.FirstOrDefault(c => c.Id == _selectedFanId) ?? channels[0];
+            ChannelView activeFan = globalMode
+                ? BuildGlobalView(channels)
+                : (channels.FirstOrDefault(c => c.Id == _selectedFanId) ?? channels[0]);
             UpdateCard(_fanUi, activeFan);
-            UpdateFanTabs(_fanUi, channels, activeFan);
+            UpdateFanTabs(_fanUi, channels, globalMode ? null : activeFan);
             _fanUi.Card.Visibility = Visibility.Visible;
         }
         else if (_fanUi != null)
         {
             _fanUi.Card.Visibility = Visibility.Collapsed;
         }
-        TxtNoFan.Visibility = !hasAnyControl ? Visibility.Visible : Visibility.Collapsed;
+        TxtNoFan.Visibility = CardShown("fan", _cfg.ShowFanCard) && !hasAnyControl ? Visibility.Visible : Visibility.Collapsed;
 
-        foreach (var kv in _presetButtons) SetChipActive(kv.Value, kv.Key == _cfg.ActivePreset);
+        string activeScope = _cfg.GlobalControl ? GlobalFanId : _selectedFanId;
+        string activePreset = s.BoostActive ? "" : _svc.GetActivePreset(activeScope);
+        foreach (var kv in _presetButtons) SetChipActive(kv.Value, kv.Key == activePreset);
 
-        if (s.Error != null)
+        if (!string.IsNullOrEmpty(s.Error))
         {
             StatusDot.Fill = UiPalette.Hot;
-            TxtStatus.Text = "传感器异常：" + s.Error;
+            TxtStatus.Text = "传感器异常：" + ErrorText.Friendly(s.Error);
+            TxtStatus.ToolTip = s.Error;
+            LogUtil.WriteErrorDedup("sensor", s.Error);
         }
         else
         {
-            StatusDot.Fill = s.AlarmActive ? UiPalette.Warn : UiPalette.Ok;
+            StatusDot.Fill = UiPalette.Ok;
             string st = $"驱动正常 · {_cfg.PollMs / 1000.0:0.#}s 刷新";
-            if (s.AlarmActive) st += " · 高温保护中";
-            if (_cfg.LogCsv) st += " · 记录中";
-            TxtStatus.Text = st;
+                        TxtStatus.Text = st;
+            TxtStatus.ToolTip = null;
         }
     }
 
@@ -836,6 +1231,7 @@ public partial class FlyoutWindow : Window
         return string.Join("\n", parts.Where(p => !string.IsNullOrEmpty(p)));
     }
 
+    
     private void ChartTab_Click(object sender, RoutedEventArgs e)
     {
         if (sender is Button b && b.Tag is string tag)
@@ -851,7 +1247,8 @@ public partial class FlyoutWindow : Window
         foreach (var kv in _chartButtons) SetChipActive(kv.Value, kv.Key == _chartMode);
     }
 
-    private void SetChartLegend(bool showA, string labelA, Brush colorA, bool showB, string labelB, Brush colorB)
+    private void SetChartLegend(bool showA, string labelA, Brush colorA, bool showB, string labelB, Brush colorB,
+        bool showC = false, string labelC = null, Brush colorC = null)
     {
         ChartDotA.Visibility = showA ? Visibility.Visible : Visibility.Collapsed;
         ChartLabelA.Visibility = showA ? Visibility.Visible : Visibility.Collapsed;
@@ -861,8 +1258,50 @@ public partial class FlyoutWindow : Window
         ChartLabelB.Visibility = showB ? Visibility.Visible : Visibility.Collapsed;
         ChartLabelB.Text = labelB ?? "";
         if (colorB != null) ChartDotB.Fill = colorB;
+        ChartDotC.Visibility = showC ? Visibility.Visible : Visibility.Collapsed;
+        ChartLabelC.Visibility = showC ? Visibility.Visible : Visibility.Collapsed;
+        ChartLabelC.Text = labelC ?? "";
+        if (colorC != null) ChartDotC.Fill = colorC;
         ChartTemp.LabelA = labelA ?? "";
         ChartTemp.LabelB = labelB ?? "";
+        ChartTemp.LabelC = labelC ?? "";
+    }
+
+    private static int NormalizeChartMinutes(int m) => m == 30 ? 30 : m == 60 ? 60 : 10;
+
+    /// <summary>总功率趋势 = CPU 功率 + GPU 功率（两路不等长时按尾部对齐）。</summary>
+    private static double[] CombinePowerTrend(double[] cpu, double[] gpu)
+    {
+        int cl = cpu?.Length ?? 0, gl = gpu?.Length ?? 0;
+        int n = Math.Max(cl, gl);
+        if (n <= 0) return Array.Empty<double>();
+        var res = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            int ci = i - (n - cl), gi = i - (n - gl);
+            double c = ci >= 0 && cpu != null ? cpu[ci] : 0;
+            double g = gi >= 0 && gpu != null ? gpu[gi] : 0;
+            res[i] = c + g;
+        }
+        return res;
+    }
+
+    private void ApplyChartRangeUi()
+    {
+        TxtChartTitle.Text = _chartMinutes == 60 ? "近 1 小时走势" : $"近 {_chartMinutes} 分钟走势";
+        foreach (var kv in _chartRangeButtons) SetChipActive(kv.Value, kv.Key == _chartMinutes);
+    }
+
+    private void ChartRange_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string tag || !int.TryParse(tag, out int m)) return;
+        m = NormalizeChartMinutes(m);
+        if (m == _chartMinutes) return;
+        _chartMinutes = m;
+        _cfg.ChartMinutes = m;
+        _save();
+        ApplyChartRangeUi();
+        UpdateChart(_svc.Latest);
     }
 
     private void UpdateChart(SensorSnapshot s)
@@ -870,6 +1309,9 @@ public partial class FlyoutWindow : Window
         if (s == null) return;
         ChartTemp.HoverProcessA = null;
         ChartTemp.HoverProcessB = null;
+        ChartTemp.ShowC = false;
+        ChartTemp.Minutes = _chartMinutes;
+        ChartTemp.Capacity = Math.Max(200, (int)Math.Round(_chartMinutes * 60.0 * 1000.0 / Math.Max(500, _cfg.PollMs)));
         switch (_chartMode)
         {
             case "power":
@@ -883,8 +1325,12 @@ public partial class FlyoutWindow : Window
                 ChartTemp.ColorB = UiPalette.Ok;
                 ChartTemp.TickFormatter = v => $"{v:0.#}W";
                 ChartTemp.ValueFormatter = v => $"{v:0.0}W";
-                ChartTemp.Set(s.CpuPowerTrend, s.GpuPowerTrend);
-                SetChartLegend(true, "CPU 功率", UiPalette.Accent, true, "GPU 功率", UiPalette.Ok);
+                ChartTemp.ShowC = true;
+                ChartTemp.ColorC = UiPalette.Power;
+                ChartTemp.LabelC = "总功率";
+                ChartTemp.Set(s.CpuPowerTrend, s.GpuPowerTrend, CombinePowerTrend(s.CpuPowerTrend, s.GpuPowerTrend));
+                SetChartLegend(true, "CPU 功率", UiPalette.Accent, true, "GPU 功率", UiPalette.Ok,
+                    true, "总功率", UiPalette.Power);
                 break;
             case "net":
                 ChartTemp.AutoScale = true;
@@ -947,7 +1393,6 @@ public partial class FlyoutWindow : Window
                 SetChartLegend(true, "CPU", UiPalette.Accent, true, "GPU", UiPalette.Ok);
                 break;
         }
-        ChartTemp.InvalidateVisual();
     }
 
     private void SetTempTile(double? temp, TextBlock txt, Sparkline spark, double[] hist)
@@ -973,11 +1418,47 @@ private static string FanTabLabel(ChannelView v)
 
     private void SelectFan(string id)
     {
-        if (string.IsNullOrEmpty(id)) return;
+        if (string.IsNullOrEmpty(id) || id == GlobalFanId) return;
+        if (_cfg.GlobalControl)
+        {
+            _cfg.GlobalControl = false;
+            _svc.SetGlobalControl(false);
+        }
         _selectedFanId = id;
         _cfg.SelectedFanId = id;
         _save();
         RefreshFromLatest(true);
+    }
+
+    private void SelectGlobal()
+    {
+        _selectedFanId = GlobalFanId;
+        _cfg.SelectedFanId = GlobalFanId;
+        _cfg.GlobalControl = true;
+        _svc.SetGlobalControl(true);
+        _save();
+        RefreshFromLatest(true);
+    }
+
+    private static ChannelView BuildGlobalView(IReadOnlyList<ChannelView> channels)
+    {
+        var ctrl = channels.Where(c => c.CanControl).ToList();
+        if (ctrl.Count == 0) ctrl = channels.ToList();
+        var rpms = ctrl.Where(c => c.Rpm.HasValue).Select(c => c.Rpm.Value).ToList();
+        var pwms = ctrl.Where(c => c.Pwm.HasValue).Select(c => c.Pwm.Value).ToList();
+        return new ChannelView
+        {
+            Id = GlobalFanId,
+            Name = "全局控制",
+            Kind = "global",
+            CanControl = true,
+            HasFan = ctrl.Any(c => c.HasFan),
+            Rpm = rpms.Count > 0 ? rpms.Sum() : null,
+            Pwm = pwms.Count > 0 ? pwms.Average() : null,
+            Mode = FanMode.Curve,
+            TempSource = TempSources.GlobalKey,
+            RpmHistory = null
+        };
     }
 
     private ChannelUi BuildCard(IReadOnlyList<ChannelView> channels)
@@ -992,12 +1473,27 @@ private static string FanTabLabel(ChannelView v)
         var sp = new StackPanel();
         card.Child = sp;
 
-        // 第一行：左侧风扇切换按钮，右侧转速/占空比
+        // 第一行：左侧全局控制 + 风扇切换按钮，右侧转速/占空比
         var topRow = new Grid();
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var tabWrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+        ui.BtnGlobal = new Button
+        {
+            Content = "全局控制",
+            Style = (Style)FindResource("ChipBtn"),
+            Height = 22,
+            FontSize = 9.5,
+            Padding = new Thickness(7, 0, 7, 0),
+            Margin = new Thickness(0, 0, 4, 3),
+            Tag = GlobalFanId,
+            Focusable = false,
+            ToolTip = "用一套曲线控制全部风扇；按 CPU 封装 / 显卡核心较高温度调节"
+        };
+        ui.BtnGlobal.Click += (_, __) => SelectGlobal();
+        ui.FanTabButtons[GlobalFanId] = ui.BtnGlobal;
+        tabWrap.Children.Add(ui.BtnGlobal);
         foreach (var ch in channels)
         {
             var tb = new Button
@@ -1012,12 +1508,7 @@ private static string FanTabLabel(ChannelView v)
                 Focusable = false
             };
             string cid = ch.Id;
-            tb.Click += (_, __) => SelectFan(cid);
-            tb.PreviewMouseRightButtonUp += (_, e) =>
-            {
-                e.Handled = true;
-                ToggleFanHidden(cid);
-            };
+            tb.Click += (_, __) => OnFanTabClick(cid);
             ui.FanTabButtons[cid] = tb;
             tabWrap.Children.Add(tb);
         }
@@ -1063,16 +1554,81 @@ private static string FanTabLabel(ChannelView v)
             srcWrap.Children.Add(sb);
         }
         ui.SrcWrap = srcWrap;
-        ep.Children.Add(srcWrap);
+        var srcRow = new DockPanel { Margin = new Thickness(0, 0, 0, 0) };
+        ui.BtnFanProtect = new Button
+        {
+            Content = "防抖 开",
+            Style = (Style)FindResource("ChipBtn"),
+            Height = 19,
+            FontSize = 9.5,
+            Padding = new Thickness(8, 0, 8, 0),
+            Margin = new Thickness(4, 0, 0, 4),
+            Focusable = false,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top
+        };
+        ui.BtnFanProtect.Click += (_, __) => ToggleFanSmoothProtect(ui);
+        ui.BtnFanEdit = new Button
+        {
+            Content = "编辑",
+            Style = (Style)FindResource("ChipBtn"),
+            Height = 19,
+            FontSize = 9.5,
+            Padding = new Thickness(8, 0, 8, 0),
+            Margin = new Thickness(4, 0, 0, 4),
+            Focusable = false,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            ToolTip = "编辑风扇接口的显示/隐藏"
+        };
+        ui.BtnFanEdit.Click += (_, __) => ToggleFanEditMode(ui);
+        // DockPanel 先放的右停靠控件更靠右：编辑在防抖开关右侧
+        DockPanel.SetDock(ui.BtnFanEdit, Dock.Right);
+        srcRow.Children.Add(ui.BtnFanEdit);
+        DockPanel.SetDock(ui.BtnFanProtect, Dock.Right);
+        srcRow.Children.Add(ui.BtnFanProtect);
+        srcRow.Children.Add(srcWrap);
+        ep.Children.Add(srcRow);
+
+        ui.TxtGlobalTemps = new TextBlock
+        {
+            Text = "",
+            FontSize = 10,
+            Foreground = UiPalette.Sub,
+            Margin = new Thickness(2, 0, 0, 4),
+            Visibility = Visibility.Collapsed
+        };
+        ep.Children.Add(ui.TxtGlobalTemps);
 
         ui.Graph = new CurveGraph { Height = 168, Margin = new Thickness(0, 0, 0, 0) };
         ui.Graph.PointsChanged += () => { if (!string.IsNullOrEmpty(_selectedFanId)) OnCurveDragged(_selectedFanId, ui); };
         ui.Graph.SelectionChanged += () => SyncCurveSelection(ui);
         ep.Children.Add(ui.Graph);
 
-        // 选中点精确编辑行
-        var selRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 4, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        selRow.Children.Add(new TextBlock { Text = "选中点", FontSize = 10, Foreground = UiPalette.Sub, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+        // 选中点精确编辑行 + 保存预设
+        var selRow = new DockPanel { Margin = new Thickness(2, 4, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        ui.BtnSavePreset = new Button
+        {
+            Content = "保存预设",
+            Style = (Style)FindResource("ChipBtn"),
+            Height = 19,
+            FontSize = 9.5,
+            Padding = new Thickness(8, 0, 8, 0),
+            Background = UiPalette.ChipBg,
+            Foreground = UiPalette.Dim,
+            Opacity = 0.55,
+            IsEnabled = false
+        };
+        ToolTipService.SetShowOnDisabled(ui.BtnSavePreset, true);
+        ui.BtnSavePreset.Click += (_, __) =>
+        {
+            if (!string.IsNullOrEmpty(_selectedFanId)) SaveCurrentCurveToPreset(_selectedFanId);
+        };
+        DockPanel.SetDock(ui.BtnSavePreset, Dock.Right);
+        selRow.Children.Add(ui.BtnSavePreset);
+
+        var selLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        selLeft.Children.Add(new TextBlock { Text = "选中点", FontSize = 10, Foreground = UiPalette.Sub, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
         TextBox MakeNumBox()
         {
             return new TextBox
@@ -1092,10 +1648,10 @@ private static string FanTabLabel(ChannelView v)
         }
         ui.EdT = MakeNumBox();
         ui.EdP = MakeNumBox();
-        selRow.Children.Add(ui.EdT);
-        selRow.Children.Add(new TextBlock { Text = "℃", FontSize = 10, Foreground = UiPalette.Sub, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(3, 0, 8, 0) });
-        selRow.Children.Add(ui.EdP);
-        selRow.Children.Add(new TextBlock { Text = "%", FontSize = 10, Foreground = UiPalette.Sub, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(3, 0, 8, 0) });
+        selLeft.Children.Add(ui.EdT);
+        selLeft.Children.Add(new TextBlock { Text = "℃", FontSize = 10, Foreground = UiPalette.Sub, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(3, 0, 6, 0) });
+        selLeft.Children.Add(ui.EdP);
+        selLeft.Children.Add(new TextBlock { Text = "%", FontSize = 10, Foreground = UiPalette.Sub, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(3, 0, 6, 0) });
         ui.BtnDel = new Button
         {
             Content = "删除点",
@@ -1114,8 +1670,9 @@ private static string FanTabLabel(ChannelView v)
                 SyncCurveSelection(ui);
             }
         };
-        selRow.Children.Add(ui.BtnDel);
-        selRow.Children.Add(new TextBlock { Text = "· 点空白加点 · 右键删点", FontSize = 9.5, Foreground = UiPalette.Dim, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
+        selLeft.Children.Add(ui.BtnDel);
+        selLeft.Children.Add(new TextBlock { Text = "点空白加点 · 拖动调整", FontSize = 9, Foreground = UiPalette.Dim, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
+        selRow.Children.Add(selLeft);
         ep.Children.Add(selRow);
 
         ui.EdT.LostFocus += (_, __) => { if (!string.IsNullOrEmpty(_selectedFanId)) CommitCurveEdit(_selectedFanId, ui, true); };
@@ -1125,27 +1682,6 @@ private static string FanTabLabel(ChannelView v)
 
         ui.TxtCurveLive = new TextBlock { Text = "", FontSize = 9.5, Foreground = UiPalette.Sub, Margin = new Thickness(2, 3, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis, Visibility = Visibility.Collapsed };
         // 曲线下方实时温升/占空比说明已移除，不再加入布局
-
-        var tplRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
-        foreach (var (key, label) in CurvePresets.All)
-        {
-            var tb = new Button
-            {
-                Content = label + "模板",
-                Style = (Style)FindResource("ChipBtn"),
-                Height = 20,
-                FontSize = 9.5,
-                Padding = new Thickness(8, 0, 8, 0),
-                Margin = new Thickness(0, 0, 5, 0),
-                Tag = key
-            };
-            string k = key;
-            tb.Click += (_, __) => { if (!string.IsNullOrEmpty(_selectedFanId)) OnCurveTemplateClicked(_selectedFanId, ui, k); };
-            ui.TplButtons[key] = tb;
-            tplRow.Children.Add(tb);
-        }
-        tplRow.Children.Add(new TextBlock { Text = "改完即生效并自动保存", FontSize = 9.5, Foreground = UiPalette.Dim, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) });
-        ep.Children.Add(tplRow);
 
         ui.CurvePanel = ep;
         sp.Children.Add(ep);
@@ -1157,10 +1693,30 @@ private static string FanTabLabel(ChannelView v)
         return ui;
     }
 
+    private void UpdateFanProtectButton(ChannelUi ui)
+    {
+        if (ui?.BtnFanProtect == null) return;
+        bool on = _cfg.FanSmoothProtect;
+        ui.BtnFanProtect.Content = on ? "防抖 开" : "防抖 关";
+        SetChipActive(ui.BtnFanProtect, on);
+        ui.BtnFanProtect.ToolTip = on
+            ? "风扇曲线防抖保护已开启（3℃回差 · 2 秒响应 · 30% 起转）"
+            : "风扇曲线防抖保护已关闭";
+    }
+
+    private void ToggleFanSmoothProtect(ChannelUi ui)
+    {
+        _cfg.FanSmoothProtect = !_cfg.FanSmoothProtect;
+        _save();
+        UpdateFanProtectButton(ui);
+        try { _svc.Kick(); } catch { }
+    }
+
     private void UpdateCard(ChannelUi ui, ChannelView v)
     {
         ui.Id = v.Id;
         var cc = _svc.GetConfig(v.Id);
+        UpdateFanProtectButton(ui);
         bool noFan = !v.HasFan;
         var mode = cc.Mode == FanMode.Manual ? FanMode.Curve : cc.Mode;
 
@@ -1168,13 +1724,7 @@ private static string FanTabLabel(ChannelView v)
         ui.TxtRpm.Foreground = noFan ? UiPalette.Dim : UiPalette.Text;
         ui.TxtPwm.Text = v.Pwm.HasValue ? $"{v.Pwm.Value:0}%" : "—";
 
-        if (v.AlarmOverride)
-        {
-            ui.Badge.Background = UiPalette.HotSoft;
-            ui.BadgeText.Text = "高温保护";
-            ui.BadgeText.Foreground = UiPalette.Hot;
-        }
-        else if (noFan)
+        if (noFan)
         {
             ui.Badge.Background = UiPalette.DimBg;
             ui.BadgeText.Text = "未接风扇";
@@ -1201,7 +1751,7 @@ private static string FanTabLabel(ChannelView v)
 
         if (mode == FanMode.Curve)
         {
-            if (cc.Points == null || cc.Points.Count < 2) cc.Points = CurvePresets.Get("balanced");
+            if (cc.Points == null || cc.Points.Count < 2) cc.Points = _svc.GetPresetPoints("low", v.Id);
             if (!ReferenceEquals(ui.Graph.Points, cc.Points))
             {
                 ui.Graph.Points = cc.Points;
@@ -1219,11 +1769,60 @@ private static string FanTabLabel(ChannelView v)
     private static bool IsFanRunning(ChannelView v)
         => v != null && v.HasFan && v.Rpm.HasValue && v.Rpm.Value > 1;
 
+    private bool IsChannelHidden(string id)
+        => !string.IsNullOrEmpty(id) && _cfg.HiddenChannels != null &&
+           _cfg.HiddenChannels.Any(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
+
+    private void OnFanTabClick(string id)
+    {
+        if (string.IsNullOrEmpty(id) || id == GlobalFanId) return;
+        if (_fanEditing) ToggleHiddenChannel(id);
+        else SelectFan(id);
+    }
+
+    private void ToggleHiddenChannel(string id)
+    {
+        if (string.IsNullOrEmpty(id) || id == GlobalFanId) return;
+        _cfg.HiddenChannels ??= new List<string>();
+        string existing = _cfg.HiddenChannels.FirstOrDefault(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
+        if (existing != null) _cfg.HiddenChannels.Remove(existing);
+        else _cfg.HiddenChannels.Add(id);
+        _save();
+        RefreshFromLatest(true);
+        ScheduleReposition();
+    }
+
+    private void ToggleFanEditMode(ChannelUi ui)
+    {
+        _fanEditing = !_fanEditing;
+        if (!_fanEditing)
+        {
+            // 退出编辑时收起临时展开的全部接口，只保留用户勾选显示的接口
+            _cfg.Expanded = false;
+            _save();
+        }
+        UpdateTitleButtons();
+        RefreshFromLatest(true);
+        ScheduleReposition();
+    }
+
+    private static StackPanel BuildFanEditContent(string label, bool hidden)
+    {
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        sp.Children.Add(new TextBlock
+        {
+            Text = hidden ? "＋" : "✓",
+            FontSize = 9,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 3, 0)
+        });
+        sp.Children.Add(new TextBlock { Text = label, FontSize = 9.5, VerticalAlignment = VerticalAlignment.Center });
+        return sp;
+    }
+
     private void UpdateFanTabs(ChannelUi ui, IReadOnlyList<ChannelView> channels, ChannelView activeFan)
     {
         if (ui == null) return;
-        if (_cfg.HiddenFanIds == null) _cfg.HiddenFanIds = new List<string>();
-        var hidden = new HashSet<string>(_cfg.HiddenFanIds, StringComparer.OrdinalIgnoreCase);
 
         // 能识别到在转的风扇排前面；其余保持原顺序（OrderByDescending 是稳定排序）
         var ordered = channels.OrderByDescending(IsFanRunning).ToList();
@@ -1232,66 +1831,76 @@ private static string FanTabLabel(ChannelView v)
         {
             ui.FanTabOrderKey = key;
             ui.FanTabs.Children.Clear();
+            if (ui.BtnGlobal != null) ui.FanTabs.Children.Add(ui.BtnGlobal);
             foreach (var c in ordered)
                 if (ui.FanTabButtons.TryGetValue(c.Id, out var btn))
                     ui.FanTabs.Children.Add(btn);
         }
 
+        string hiddenSig = _cfg.HiddenChannels == null
+            ? ""
+            : string.Join(",", _cfg.HiddenChannels.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+        string runningSig = string.Join(",", ordered.Where(IsFanRunning).Select(c => c.Id));
+        string styleKey = $"{(_fanEditing ? 1 : 0)}|{(_cfg.Expanded ? 1 : 0)}|{hiddenSig}|{runningSig}";
+        bool restyle = ui.FanTabStyleKey != styleKey;
+        if (restyle)
+        {
+            ui.FanTabStyleKey = styleKey;
+            foreach (var c in ordered)
+            {
+                if (!ui.FanTabButtons.TryGetValue(c.Id, out var btn)) continue;
+                bool hidden = IsChannelHidden(c.Id);
+                bool visible = _fanEditing || !hidden || _cfg.Expanded;
+                btn.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                if (_fanEditing)
+                {
+                    btn.Content = BuildFanEditContent(FanTabLabel(c), hidden);
+                    btn.Opacity = hidden ? 0.45 : 1;
+                    btn.ToolTip = hidden ? "已隐藏 · 点击恢复显示" : "显示中 · 点击隐藏";
+                }
+                else
+                {
+                    btn.Content = FanTabLabel(c);
+                    btn.Opacity = 1;
+                    btn.ToolTip = null;
+                }
+            }
+            if (ui.BtnFanEdit != null)
+            {
+                ui.BtnFanEdit.Content = _fanEditing ? "完成" : "编辑";
+                ui.BtnFanEdit.ToolTip = _fanEditing ? "完成编辑并收起已隐藏的风扇接口" : "编辑风扇接口的显示/隐藏";
+            }
+        }
+
+        if (ui.BtnGlobal != null)
+        {
+            SetChipActive(ui.BtnGlobal, _cfg.GlobalControl);
+            ui.BtnGlobal.Opacity = 1;
+        }
+        if (ui.BtnFanEdit != null)
+        {
+            ui.BtnFanEdit.Background = _fanEditing ? UiPalette.AccentDeep : UiPalette.ChipBg;
+            ui.BtnFanEdit.Foreground = _fanEditing ? Brushes.White : UiPalette.Sub;
+            ui.BtnFanEdit.Opacity = 1;
+        }
+
         foreach (var c in ordered)
         {
             if (!ui.FanTabButtons.TryGetValue(c.Id, out var btn)) continue;
-            bool isHidden = hidden.Contains(c.Id);
-            bool active = activeFan != null && c.Id == activeFan.Id;
-            btn.Visibility = (!isHidden || _showHiddenFans) ? Visibility.Visible : Visibility.Collapsed;
-            btn.ToolTip = isHidden ? "已隐藏，右键恢复显示" : "右键可隐藏此风扇按钮";
-            if (active) SetChipActive(btn, true);
-            else if (IsFanRunning(c))
+            bool active = !_cfg.GlobalControl && activeFan != null && c.Id == activeFan.Id;
+            bool hidden = IsChannelHidden(c.Id);
+            SetChipActive(btn, active);
+            if (_fanEditing && hidden)
+            {
+                btn.Background = UiPalette.ChipBg;
+                btn.Foreground = UiPalette.Dim;
+            }
+            else if (!_fanEditing && _cfg.Expanded && IsFanRunning(c) && !active)
             {
                 btn.Background = UiPalette.RunningBlueSoft;
                 btn.Foreground = UiPalette.RunningBlue;
             }
-            else
-            {
-                btn.Background = UiPalette.ChipBg;
-                btn.Foreground = UiPalette.Sub;
-            }
-            btn.Opacity = isHidden && _showHiddenFans ? 0.55 : 1;
         }
-
-        bool anyHidden = hidden.Count > 0;
-        BtnShowHiddenFan.Content = _showHiddenFans ? "收起隐藏" : "显示隐藏";
-        BtnShowHiddenFan.Opacity = anyHidden || _showHiddenFans ? 1 : 0.5;
-    }
-
-    private void ToggleFanHidden(string id)
-    {
-        if (string.IsNullOrEmpty(id)) return;
-        if (_cfg.HiddenFanIds == null) _cfg.HiddenFanIds = new List<string>();
-        if (_cfg.HiddenFanIds.Contains(id, StringComparer.OrdinalIgnoreCase))
-            _cfg.HiddenFanIds.RemoveAll(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
-        else
-            _cfg.HiddenFanIds.Add(id);
-
-        // 把当前选中的风扇隐藏后，自动切到第一块还看得见的风扇
-        var hidden = new HashSet<string>(_cfg.HiddenFanIds, StringComparer.OrdinalIgnoreCase);
-        if (hidden.Contains(_selectedFanId) && !_showHiddenFans)
-        {
-            var channels = _svc.Latest?.Channels ?? new List<ChannelView>();
-            var next = channels.Where(c => !hidden.Contains(c.Id)).OrderByDescending(IsFanRunning).FirstOrDefault();
-            if (next != null)
-            {
-                _selectedFanId = next.Id;
-                _cfg.SelectedFanId = next.Id;
-            }
-        }
-        _save();
-        RefreshFromLatest(true);
-    }
-
-    private void BtnShowHiddenFan_Click(object sender, RoutedEventArgs e)
-    {
-        _showHiddenFans = !_showHiddenFans;
-        RefreshFromLatest(true);
     }
 
     private static void SetChipActive(Button b, bool active)
@@ -1316,10 +1925,11 @@ private static string FanTabLabel(ChannelView v)
         if (cc.Mode == FanMode.Curve)
         {
             if (cc.Points == null || cc.Points.Count < 2)
-                cc.Points = CurvePresets.Get("balanced");
+                cc.Points = _svc.GetPresetPoints("low", id);
             _svc.ResetCurveState(id);
         }
         _cfg.ActivePreset = "";
+        if (_cfg.ActiveChannelPresets != null) _cfg.ActiveChannelPresets[id] = "";
         _save();
         _svc.Kick();
         RefreshFromLatest(true);
@@ -1331,9 +1941,242 @@ private static string FanTabLabel(ChannelView v)
     {
         if (sender is Button b && b.Tag is string key)
         {
-            _svc.ApplyPreset(key);
+            if (_cfg.GlobalControl)
+            {
+                _svc.ApplyGlobalPreset(key);
+            }
+            else if (!string.IsNullOrEmpty(_selectedFanId) && _selectedFanId != GlobalFanId)
+            {
+                _svc.ApplyPresetToChannel(_selectedFanId, key);
+            }
             _save();
             RefreshFromLatest(true);
+        }
+    }
+
+    private void RefreshPowerPlanUi()
+    {
+        string key = "";
+        Guid active = PowerPlanService.GetActiveGuid();
+        if (active != Guid.Empty)
+        {
+            string planName = PowerPlanService.GetFriendlyName(active);
+            if (Guid.TryParse(_cfg.LowPowerPlanGuid, out var low) && active == low) key = "low";
+            else if (planName.Contains("HubSMX 低功耗")) key = "low";
+            else if (active == PowerPlanService.BalancedGuid) key = "restore";
+            else if (Guid.TryParse(_cfg.UltimatePowerPlanGuid, out var ult) && active == ult) key = "ultimate";
+            else if (planName.Contains("卓越性能") || planName.Equals("Ultimate Performance", StringComparison.OrdinalIgnoreCase)) key = "ultimate";
+        }
+        _activePowerKey = key;
+        foreach (var kv in _powerButtons) SetChipActive(kv.Value, kv.Key == key);
+    }
+
+    // ---------- 显卡功耗上限 ----------
+
+    private void InitGpuPowerUi()
+    {
+        GpuPowerCard.Visibility = Visibility.Collapsed;
+        _gpuPowerApplyTimer.Tick += (_, __) =>
+        {
+            _gpuPowerApplyTimer.Stop();
+            ApplyGpuPowerFromSlider();
+        };
+        SlGpuPower.ValueChanged += v =>
+        {
+            if (!_gpuPowerReady) return;
+            UpdateGpuPowerTexts((int)Math.Round(v));
+            _gpuPowerApplyTimer.Stop();
+            _gpuPowerApplyTimer.Start();
+        };
+        _ = LoadGpuPowerInfoAsync();
+    }
+
+    private Task LoadGpuPowerInfoAsync()
+    {
+        return Task.Run(() =>
+        {
+            GpuPowerInfo info = null;
+            try { info = GpuPowerService.Query(); } catch { }
+            try
+            {
+                Dispatcher.BeginInvoke(new Action(() => ApplyGpuPowerInfo(info)));
+            }
+            catch { }
+        });
+    }
+
+    private static int GpuPowerToDisplayPercent(GpuPowerInfo info, double raw)
+    {
+        if (info.IsPercent) return (int)Math.Round(raw);
+        if (info.Default <= 0) return 0;
+        return (int)Math.Round((raw - info.Default) / info.Default * 100.0);
+    }
+
+    private string FormatGpuPowerValue(int v)
+    {
+        return v > 0 ? $"+{v}%" : $"{v}%";
+    }
+
+    private string FormatGpuPowerWatts(int v)
+    {
+        if (_gpuPowerRawIsPercent) return "";
+        double watts = _gpuPowerRawDefault * (1.0 + v / 100.0);
+        int rawMin = (int)Math.Ceiling(_gpuPowerRawMin);
+        int rawMax = (int)Math.Floor(_gpuPowerRawMax);
+        int w = Math.Clamp((int)Math.Round(watts), rawMin, rawMax);
+        return $"{w} W";
+    }
+
+    private void UpdateGpuPowerTexts(int v)
+    {
+        TxtGpuPowerVal.Text = FormatGpuPowerValue(v);
+        string watts = FormatGpuPowerWatts(v);
+        TxtGpuPowerWatts.Text = watts;
+        TxtGpuPowerWatts.Visibility = string.IsNullOrEmpty(watts) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ApplyGpuPowerInfo(GpuPowerInfo info)
+    {
+        if (info == null || !info.Ok)
+        {
+            GpuPowerCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (!info.IsPercent && info.Default <= 0)
+        {
+            GpuPowerCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+        int min = info.IsPercent ? (int)Math.Ceiling(info.Min) : GpuPowerToDisplayPercent(info, info.Min);
+        int max = info.IsPercent ? (int)Math.Floor(info.Max) : GpuPowerToDisplayPercent(info, info.Max);
+        if (max <= min)
+        {
+            GpuPowerCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+        int cur = Math.Clamp(GpuPowerToDisplayPercent(info, info.Current), min, max);
+        _gpuPowerRawIsPercent = info.IsPercent;
+        _gpuPowerRawMin = info.Min;
+        _gpuPowerRawMax = info.Max;
+        _gpuPowerRawDefault = info.Default;
+        _gpuPowerMin = min;
+        _gpuPowerMax = max;
+        _gpuPowerCur = cur;
+        SlGpuPower.Min = min;
+        SlGpuPower.Max = max;
+        SlGpuPower.Value = cur;
+        TxtGpuPowerMin.Text = FormatGpuPowerValue(min);
+        TxtGpuPowerMax.Text = FormatGpuPowerValue(max);
+        UpdateGpuPowerTexts(cur);
+        TxtGpuPowerRange.Text = "默认 0%";
+        TxtGpuPowerTip.Text = info.IsPercent
+            ? $"说明：百分比为相对默认功耗的偏移；AMD 驱动原生范围 {FormatGpuPowerValue(min)} ~ {FormatGpuPowerValue(max)}"
+            : $"说明：百分比为相对默认功耗（{info.Default:0} W）的偏移；NVIDIA 原生范围 {info.Min:0} W ~ {info.Max:0} W";
+        SlGpuPower.Interactive = true;
+        SlGpuPower.InvalidateVisual();
+        _gpuPowerReady = true;
+        GpuPowerCard.Visibility = Visibility.Visible;
+    }
+
+    private void ApplyGpuPowerFromSlider()
+    {
+        if (!_gpuPowerReady || _gpuPowerApplying) return;
+        if (SlGpuPower.Dragging)
+        {
+            _gpuPowerApplyTimer.Stop();
+            _gpuPowerApplyTimer.Start();
+            return;
+        }
+        int target = Math.Clamp((int)Math.Round(SlGpuPower.Value), _gpuPowerMin, _gpuPowerMax);
+        if (target == _gpuPowerCur) return;
+        int rawTarget;
+        if (_gpuPowerRawIsPercent)
+        {
+            rawTarget = target;
+        }
+        else
+        {
+            double watts = _gpuPowerRawDefault * (1.0 + target / 100.0);
+            rawTarget = (int)Math.Round(watts);
+            int rawMin = (int)Math.Ceiling(_gpuPowerRawMin);
+            int rawMax = (int)Math.Floor(_gpuPowerRawMax);
+            rawTarget = Math.Clamp(rawTarget, rawMin, rawMax);
+        }
+        _gpuPowerApplying = true;
+        _ = Task.Run(() =>
+        {
+            GpuPowerSetResult res;
+            try { res = GpuPowerService.SetLimit(rawTarget); }
+            catch (Exception ex) { res = new GpuPowerSetResult { Ok = false, Error = ex.Message }; }
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _gpuPowerApplying = false;
+                if (res.Ok)
+                {
+                    _gpuPowerCur = target;
+                    UpdateGpuPowerTexts(target);
+                    int want = Math.Clamp((int)Math.Round(SlGpuPower.Value), _gpuPowerMin, _gpuPowerMax);
+                    if (want != _gpuPowerCur)
+                    {
+                        _gpuPowerApplyTimer.Stop();
+                        _gpuPowerApplyTimer.Start();
+                    }
+                }
+                else
+                {
+                    TxtStatus.Text = "设置显卡功耗失败：" + (string.IsNullOrEmpty(res.Error) ? "未知错误" : res.Error);
+                    SlGpuPower.Value = _gpuPowerCur;
+                    UpdateGpuPowerTexts(_gpuPowerCur);
+                    SlGpuPower.InvalidateVisual();
+                }
+            }));
+        });
+    }
+
+    private void PowerMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string mode) return;
+        try
+        {
+            Guid target = Guid.Empty;
+            if (mode == "low")
+            {
+                target = PowerPlanService.EnsureLowPowerPlan(_cfg.LowPowerPlanGuid, out bool created);
+                if (created)
+                {
+                    _cfg.LowPowerPlanGuid = target.ToString("D");
+                    _save();
+                }
+            }
+            else if (mode == "restore")
+            {
+                target = PowerPlanService.BalancedGuid;
+            }
+            else if (mode == "ultimate")
+            {
+                target = PowerPlanService.EnsureUltimatePlan(_cfg.UltimatePowerPlanGuid, out bool created);
+                if (created)
+                {
+                    _cfg.UltimatePowerPlanGuid = target.ToString("D");
+                    _save();
+                }
+            }
+
+            if (!PowerPlanService.SetActive(target, out string err))
+            {
+                TxtStatus.Text = "切换电源模式失败：" + (string.IsNullOrEmpty(err) ? "未知错误" : err);
+                return;
+            }
+            if (mode == "ultimate" && target != Guid.Empty && _cfg.UltimatePowerPlanGuid != target.ToString("D"))
+            {
+                _cfg.UltimatePowerPlanGuid = target.ToString("D");
+                _save();
+            }
+            RefreshPowerPlanUi();
+        }
+        catch (Exception ex)
+        {
+            TxtStatus.Text = "切换电源模式失败：" + ex.Message;
         }
     }
 
@@ -1360,43 +2203,80 @@ private static string FanTabLabel(ChannelView v)
         ShowPage(PageSettings);
     }
 
-    private async void BtnCheckUpdate_Click(object sender, RoutedEventArgs e)
+    private async void BtnUpdateAction_Click(object sender, RoutedEventArgs e)
     {
-        if (_checkingUpdate) return;
+        if (_checkingUpdate || UpdateService.IsDownloading || UpdateService.IsInstalling) return;
+        var r = UpdateService.LastResult;
+        if (r != null && r.UpdateAvailable)
+        {
+            if (UpdateService.IsDownloaded(r))
+            {
+                await InstallDownloadedUpdateAsync(r);
+                return;
+            }
+            await DownloadUpdateAsync(r);
+            return;
+        }
+        await CheckUpdateAsync();
+    }
+
+    private void BtnUpdateNotes_Click(object sender, RoutedEventArgs e)
+    {
+        UpdateDialog.Open(UpdateService.LastResult);
+    }
+
+    private async Task CheckUpdateAsync()
+    {
         _checkingUpdate = true;
         try
         {
-            BtnCheckUpdate.IsEnabled = false;
-            BtnCheckUpdate.Content = "检查中…";
-            TxtUpdateStatus.Text = $"当前 v{UpdateService.CurrentVersion} · 正在检查…";
-            var r = await UpdateService.CheckAsync();
-            if (r.UpdateAvailable)
-            {
-                TxtUpdateStatus.Text = $"发现新版本 v{r.LatestVersion}";
-                UpdateDialog.ShowUpdate(r);
-            }
-            else if (r.Success)
-            {
-                TxtUpdateStatus.Text = $"当前已是最新版本 v{UpdateService.CurrentVersion}";
-            }
-            else
-            {
-                TxtUpdateStatus.Text = "检查失败，请检查网络连接";
-            }
+            RefreshUpdateCard();
+            await UpdateService.CheckAsync();
+            var r = UpdateService.LastResult;
+            if (r != null && r.UpdateAvailable)
+                await DownloadUpdateAsync(r);
         }
-        catch
-        {
-            try { TxtUpdateStatus.Text = "检查失败，请检查网络连接"; } catch { }
-        }
+        catch { }
         finally
         {
             _checkingUpdate = false;
-            try
+            RefreshUpdateCard();
+        }
+    }
+
+    private async Task DownloadUpdateAsync(UpdateCheckResult r)
+    {
+        if (r == null || !r.UpdateAvailable) return;
+        RefreshUpdateCard();
+        await UpdateService.DownloadAsync(r);
+        RefreshUpdateCard();
+    }
+
+    private async Task InstallDownloadedUpdateAsync(UpdateCheckResult r)
+    {
+        if (r == null || !r.UpdateAvailable) return;
+        try
+        {
+            BtnUpdateAction.IsEnabled = false;
+            BtnUpdateAction.Content = "正在准备…";
+            TxtUpdateStatus.Text = $"正在准备安装 v{r.LatestVersion}";
+            TxtUpdateDetail.Text = "正在解压更新包，请稍候…";
+            string source = await UpdateService.ExtractDownloadedAsync(r);
+            if (!UpdateService.LaunchInstaller(source, out string err))
             {
-                BtnCheckUpdate.IsEnabled = true;
-                BtnCheckUpdate.Content = "检查更新";
+                UpdateService.SetDownloadError("启动安装失败：" + err);
+                RefreshUpdateCard();
+                Notify?.Invoke("HubSMX 更新失败", err);
+                return;
             }
-            catch { }
+            await Task.Delay(180);
+            _exit();
+        }
+        catch (Exception ex)
+        {
+            UpdateService.SetDownloadError("准备安装失败：" + ex.Message);
+            RefreshUpdateCard();
+            Notify?.Invoke("HubSMX 更新失败", ex.Message);
         }
     }
 
@@ -1404,8 +2284,137 @@ private static string FanTabLabel(ChannelView v)
     {
         try
         {
-            if (Dispatcher.CheckAccess()) ApplyDownloadCount(r);
-            else Dispatcher.BeginInvoke(new Action(() => ApplyDownloadCount(r)));
+            if (Dispatcher.CheckAccess()) { ApplyDownloadCount(r); RefreshUpdateCard(); }
+            else Dispatcher.BeginInvoke(new Action(() => { ApplyDownloadCount(r); RefreshUpdateCard(); }));
+        }
+        catch { }
+    }
+
+    private void OnUpdateStateChanged()
+    {
+        try
+        {
+            if (Dispatcher.CheckAccess()) RefreshUpdateCard();
+            else Dispatcher.BeginInvoke(new Action(RefreshUpdateCard));
+        }
+        catch { }
+    }
+
+    private void RefreshUpdateCard()
+    {
+        try
+        {
+            if (TxtUpdateStatus == null || BtnUpdateAction == null) return;
+            var r = UpdateService.LastResult;
+            ApplyDownloadCount(r);
+
+            bool downloading = UpdateService.IsDownloading;
+            bool installing = UpdateService.IsInstalling;
+            bool updateAvail = r != null && r.UpdateAvailable;
+            bool downloaded = updateAvail && UpdateService.IsDownloaded(r);
+
+            if (UpdateProgressTrack != null)
+                UpdateProgressTrack.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
+            if (UpdateProgressFill != null)
+                UpdateProgressFill.Visibility = downloading ? Visibility.Visible : Visibility.Collapsed;
+            UpdateUpdateProgressWidth();
+
+            string status, detail, action;
+            bool enabled = true;
+            if (installing)
+            {
+                status = r != null && r.UseDelta ? "正在安装增量更新…" : "正在安装更新…";
+                detail = "HubSMX 将自动重启，请稍候";
+                action = "正在安装…";
+                enabled = false;
+            }
+            else if (downloading)
+            {
+                int pct = (int)Math.Round(Math.Clamp(UpdateService.DownloadProgress, 0, 1) * 100);
+                bool delta = r != null && r.UseDelta;
+                status = delta ? $"正在下载增量包 v{r?.LatestVersion} · {pct}%" : $"正在下载 v{r?.LatestVersion} · {pct}%";
+                detail = delta ? "仅下载本版改动文件，完成后可直接安装" : "请稍候，下载完成后可直接安装";
+                action = "下载中…";
+                enabled = false;
+            }
+            else if (updateAvail)
+            {
+                if (downloaded)
+                {
+                    status = r.UseDelta ? $"v{r.LatestVersion} 增量包已下载完成" : $"v{r.LatestVersion} 已下载完成";
+                    detail = r.UseDelta
+                        ? (string.IsNullOrEmpty(r.DownloadDigest)
+                            ? "增量更新包已下载完成，可以开始安装。"
+                            : "增量包已通过 SHA256 校验，可以开始安装。")
+                        : (string.IsNullOrEmpty(r.DownloadDigest)
+                            ? "安装包已下载完成，可以开始安装。"
+                            : "安装包已通过 SHA256 校验，可以开始安装。");
+                    action = "立即安装";
+                }
+                else if (!string.IsNullOrEmpty(UpdateService.DownloadError))
+                {
+                    status = $"v{r.LatestVersion} 下载失败";
+                    detail = UpdateService.DownloadError;
+                    action = "重新下载";
+                }
+                else
+                {
+                    status = $"发现新版本 v{r.LatestVersion}";
+                    detail = r.UseDelta
+                        ? $"增量包 v{r.CurrentVersion} → v{r.LatestVersion} · 点击立即下载"
+                        : $"当前 v{r.CurrentVersion} · 点击立即下载";
+                    action = "立即下载";
+                }
+            }
+            else if (_checkingUpdate)
+            {
+                status = "正在检查更新…";
+                detail = $"当前 v{UpdateService.CurrentVersion}";
+                action = "检查中…";
+                enabled = false;
+            }
+            else if (r != null && r.Success)
+            {
+                status = $"已是最新版本 v{r.CurrentVersion}";
+                int count = r.Releases != null ? r.Releases.Count : 0;
+                detail = count > 0 ? $"共 {count} 个历史版本可查看" : "启动时自动检查更新";
+                action = "检查更新";
+            }
+            else if (r != null && !r.Success)
+            {
+                status = "检查更新失败";
+                detail = string.IsNullOrEmpty(r.Error) ? "请检查网络连接" : r.Error;
+                action = "重试";
+            }
+            else
+            {
+                status = $"当前 v{UpdateService.CurrentVersion} · 启动时自动检查更新";
+                detail = "点击右侧按钮检查更新";
+                action = "检查更新";
+            }
+
+            TxtUpdateStatus.Text = status;
+            TxtUpdateDetail.Text = detail;
+            BtnUpdateAction.Content = action;
+            BtnUpdateAction.IsEnabled = enabled && !_checkingUpdate;
+
+            if (downloaded && !IsVisible && r != null && _lastNotifiedUpdateVersion != r.LatestVersion)
+            {
+                _lastNotifiedUpdateVersion = r.LatestVersion;
+                try { Notify?.Invoke("HubSMX 更新", $"v{r.LatestVersion} 已下载完成，可在设置中立即安装。"); } catch { }
+            }
+        }
+        catch { }
+    }
+
+    private void UpdateUpdateProgressWidth()
+    {
+        try
+        {
+            if (UpdateProgressTrack == null || UpdateProgressFill == null) return;
+            double w = UpdateProgressTrack.ActualWidth;
+            if (w <= 0) return;
+            UpdateProgressFill.Width = Math.Max(0, w * Math.Clamp(UpdateService.DownloadProgress, 0, 1));
         }
         catch { }
     }
@@ -1416,7 +2425,15 @@ private static string FanTabLabel(ChannelView v)
         {
             if (TxtDownloadCount == null) return;
             if (r != null && r.DownloadCount >= 0)
+            {
                 TxtDownloadCount.Text = $"下载 {r.DownloadCount:N0} 次";
+                TxtDownloadCount.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                TxtDownloadCount.Text = "";
+                TxtDownloadCount.Visibility = Visibility.Collapsed;
+            }
         }
         catch { }
     }
@@ -1444,28 +2461,6 @@ private static string FanTabLabel(ChannelView v)
 
     private void InitSettingsUi()
     {
-        SlCpuLimit.Min = 70;
-        SlCpuLimit.Max = 100;
-        SlCpuLimit.Value = Math.Clamp(_cfg.CpuLimit, 70, 100);
-        SlGpuLimit.Min = 60;
-        SlGpuLimit.Max = 98;
-        SlGpuLimit.Value = Math.Clamp(_cfg.GpuLimit, 60, 98);
-
-        SlCpuLimit.ValueChanged += v =>
-        {
-            _cfg.CpuLimit = v;
-            TxtCpuLimit.Text = $"{v:0}℃";
-            _save();
-            _svc.Kick();
-        };
-        SlGpuLimit.ValueChanged += v =>
-        {
-            _cfg.GpuLimit = v;
-            TxtGpuLimit.Text = $"{v:0}℃";
-            _save();
-            _svc.Kick();
-        };
-
         SlDashOpacity.Min = 20;
         SlDashOpacity.Max = 100;
         SlDashOpacity.Value = Math.Clamp(_cfg.DashboardOpacity * 100, 20, 100);
@@ -1513,7 +2508,7 @@ private static string FanTabLabel(ChannelView v)
                 Text = "—",
                 FontSize = 11.5,
                 Foreground = (Brush)FindResource("SubB"),
-                HorizontalAlignment = HorizontalAlignment.Right,
+                HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(6, 0, 2, 0)
@@ -1851,29 +2846,62 @@ private static string FanTabLabel(ChannelView v)
         }
     }
 
+    private bool CardShown(string key, bool enabled)
+    {
+        if (!enabled) return false;
+        return !_hiddenCards.Contains(key) || _revealHidden;
+    }
+
+    private void ApplyCardVisibilityUi()
+    {
+        void Set(FrameworkElement el, string key, bool enabled)
+        {
+            bool vis = CardShown(key, enabled);
+            el.Visibility = vis ? Visibility.Visible : Visibility.Collapsed;
+            el.Opacity = _hiddenCards.Contains(key) && _revealHidden ? 0.55 : 1.0;
+        }
+        Set(TempCard, "temp", _cfg.ShowTempCard);
+        Set(ChartCard, "chart", _cfg.ShowChartCard);
+        Set(FanHeader, "fan", _cfg.ShowFanCard);
+        Set(ScrollFans, "fan", _cfg.ShowFanCard);
+        if (!CardShown("fan", _cfg.ShowFanCard)) TxtNoFan.Visibility = Visibility.Collapsed;
+        TxtNoFan.Opacity = _hiddenCards.Contains("fan") && _revealHidden ? 0.55 : 1.0;
+        Set(PeriphCard, "periph", _cfg.ShowPeripheralCard);
+        Set(PowerCard, "power", _cfg.ShowPowerCard);
+        Set(GpuPowerCard, "gpu_power", _cfg.ShowGpuPowerCard);
+        Set(BrightnessCard, "brightness", _cfg.ShowBrightnessCard);
+    }
+
+    private static void StyleCardToggle(Button b, string label, bool on)
+    {
+        if (b == null) return;
+        b.Content = $"{label} {(on ? "开" : "关")}";
+        SetChipActive(b, on);
+    }
+
     private void SyncSettingsUi()
     {
         StyleToggle(SetHover, _cfg.HoverOpen);
-        StyleToggle(SetDblClickStrip, _cfg.DoubleClickStripOpen);
-        StyleToggle(SetPeriph, _cfg.ShowPeripheralCard);
-        PeriphCard.Visibility = _cfg.ShowPeripheralCard ? Visibility.Visible : Visibility.Collapsed;
+        StyleCardToggle(CardTemp, "温度", _cfg.ShowTempCard);
+        StyleCardToggle(CardChart, "走势", _cfg.ShowChartCard);
+        StyleCardToggle(CardFan, "风扇曲线", _cfg.ShowFanCard);
+        StyleCardToggle(CardPeriph, "外设", _cfg.ShowPeripheralCard);
+        StyleCardToggle(CardPower, "电源模式", _cfg.ShowPowerCard);
+        StyleCardToggle(CardGpuPower, "显卡功耗", _cfg.ShowGpuPowerCard);
+        StyleCardToggle(CardBrightness, "屏幕亮度", _cfg.ShowBrightnessCard);
+        StyleCardToggle(BtnLowBattery, "低电量提醒", _cfg.LowBatteryAlarm);
+        ApplyCardVisibilityUi();
         StyleToggle(SetFullDash, _cfg.FullscreenDashboard);
+        StyleToggle(SetDashClickThrough, _cfg.DashboardClickThrough);
         TxtDashOpacity.Text = $"{Math.Clamp(_cfg.DashboardOpacity, 0.2, 1.0) * 100:0}%";
         var dashVis = _cfg.FullscreenDashboard ? Visibility.Visible : Visibility.Collapsed;
         DashOpacityPanel.Visibility = dashVis;
         DashOpacitySep.Visibility = dashVis;
         SlDashOpacity.Interactive = _cfg.FullscreenDashboard;
         StyleToggle(SetStrip, _cfg.ShowTaskbarStrip);
-        StyleToggle(SetAlarm, _cfg.AlarmEnabled);
-        StyleToggle(SetCsv, _cfg.LogCsv);
-        StyleToggle(SetAutoStart, Autostart.IsEnabled());
+        UpdateAutoStartButton();
         StyleToggle(SetTrayPromote, _cfg.TrayPromoted);
-        TxtCpuLimit.Text = $"{_cfg.CpuLimit:0}℃";
-        TxtGpuLimit.Text = $"{_cfg.GpuLimit:0}℃";
         foreach (var kv in _pollButtons) SetChipActive(kv.Value, kv.Key == _cfg.PollMs);
-        TxtCsvPath.Text = _cfg.LogCsv
-            ? "日志目录：" + SettingsStore.LogDir
-            : "日志目录（未开启）：" + SettingsStore.LogDir;
         TxtHwInfo.Text = "硬件：" + _svc.HwSummary;
         foreach (var kv in _taskbarItemButtons)
         {
@@ -1881,7 +2909,7 @@ private static string FanTabLabel(ChannelView v)
             SetChipActive(kv.Value, on);
             if (_taskbarItemValueTexts.TryGetValue(kv.Key, out var vt)) vt.Opacity = on ? 1 : 0.55;
         }
-        TxtTaskbarItemHint.Text = _cfg.ShowTaskbarStrip ? "右侧实时数值（点选开关）" : "先打开上方任务栏展示条";
+        TxtTaskbarItemHint.Text = _cfg.ShowTaskbarStrip ? "右侧实时数值（点选开关）" : "先打开上方任务栏看板";
         TxtTaskbarItemHint.Opacity = _cfg.ShowTaskbarStrip ? 1 : 0.6;
         if (TaskbarItemPanel != null) TaskbarItemPanel.Opacity = _cfg.ShowTaskbarStrip ? 1 : 0.55;
     }
@@ -1972,19 +3000,30 @@ private static string FanTabLabel(ChannelView v)
         SyncSettingsUi();
     }
 
-    private void SetDblClickStrip_Click(object sender, RoutedEventArgs e)
+    private void CardToggle_Click(object sender, RoutedEventArgs e)
     {
-        _cfg.DoubleClickStripOpen = !_cfg.DoubleClickStripOpen;
+        if (sender is not Button b || b.Tag is not string tag) return;
+        switch (tag)
+        {
+            case "temp": _cfg.ShowTempCard = !_cfg.ShowTempCard; break;
+            case "chart": _cfg.ShowChartCard = !_cfg.ShowChartCard; break;
+            case "fan": _cfg.ShowFanCard = !_cfg.ShowFanCard; break;
+            case "periph": _cfg.ShowPeripheralCard = !_cfg.ShowPeripheralCard; break;
+            case "power": _cfg.ShowPowerCard = !_cfg.ShowPowerCard; break;
+            case "gpu_power": _cfg.ShowGpuPowerCard = !_cfg.ShowGpuPowerCard; break;
+            case "brightness": _cfg.ShowBrightnessCard = !_cfg.ShowBrightnessCard; break;
+            case "low_battery":
+                _cfg.LowBatteryAlarm = !_cfg.LowBatteryAlarm;
+                _lowBatteryNotified.Clear();
+                _lastBatterySnapTime = DateTime.MinValue;
+                break;
+            default: return;
+        }
         _save();
         SyncSettingsUi();
-    }
-
-    private void SetPeriph_Click(object sender, RoutedEventArgs e)
-    {
-        _cfg.ShowPeripheralCard = !_cfg.ShowPeripheralCard;
-        _save();
-        SyncSettingsUi();
-        UpdatePeripheralUi(true);
+        if (tag == "periph") UpdatePeripheralUi(true);
+        if (tag == "fan") RefreshFromLatest(true);
+        if (tag == "low_battery" && _cfg.LowBatteryAlarm) CheckLowBatteryAlerts();
         ScheduleReposition();
     }
 
@@ -1994,6 +3033,14 @@ private static string FanTabLabel(ChannelView v)
         _save();
         SyncSettingsUi();
         try { SetDashboard(_cfg.FullscreenDashboard); } catch { }
+    }
+
+    private void SetDashClickThrough_Click(object sender, RoutedEventArgs e)
+    {
+        _cfg.DashboardClickThrough = !_cfg.DashboardClickThrough;
+        _save();
+        try { _dashboard?.SetClickThrough(_cfg.DashboardClickThrough); } catch { }
+        SyncSettingsUi();
     }
 
     private void SetDashboard(bool on)
@@ -2014,6 +3061,7 @@ private static string FanTabLabel(ChannelView v)
                         SyncSettingsUi();
                     });
                     _dashboard.SetOpacity(_cfg.DashboardOpacity);
+                    _dashboard.SetClickThrough(_cfg.DashboardClickThrough);
                 }
                 _dashboard.ShowDashboard();
                 _fps.SetEnabled(true);
@@ -2027,34 +3075,73 @@ private static string FanTabLabel(ChannelView v)
         }
     }
 
+    private void CheckLowBatteryAlerts()
+    {
+        if (!_cfg.LowBatteryAlarm) return;
+        if (_periph == null) return;
+        PeripheralSnapshot p;
+        try { p = _periph.Current; } catch { return; }
+        if (p == null || p.Time == _lastBatterySnapTime) return;
+        _lastBatterySnapTime = p.Time;
+        if (p.Devices == null || p.Devices.Count == 0) return;
+
+        var low = new List<string>();
+        foreach (var d in p.Devices)
+        {
+            if (!d.Battery.HasValue) continue;
+            double b = d.Battery.Value;
+            string key = !string.IsNullOrWhiteSpace(d.Key) ? d.Key : (d.Name ?? "");
+            if (string.IsNullOrWhiteSpace(key)) continue;
+            if (d.Charging || b > 25)
+            {
+                _lowBatteryNotified.Remove(key);
+                continue;
+            }
+            if (b > 20) continue;
+            if (!_lowBatteryNotified.Add(key)) continue;
+            PeripheralOverride ov = null;
+            if (_cfg.PeripheralOverrides != null && !string.IsNullOrEmpty(d.Key))
+                _cfg.PeripheralOverrides.TryGetValue(d.Key, out ov);
+            string name = ov != null && !string.IsNullOrWhiteSpace(ov.Name) ? ov.Name.Trim() : (string.IsNullOrWhiteSpace(d.Name) ? "外设" : d.Name);
+            low.Add($"{name} {Math.Round(b)}%");
+        }
+        if (low.Count > 0)
+        {
+            try { Notify?.Invoke("外设低电量", string.Join("、", low) + " 电量偏低，请及时充电。"); } catch { }
+        }
+    }
+
     private void UpdatePeripheralUi(bool force = false)
     {
-        if (!force && _periph != null)
-        {
-            try { if (_periph.Current?.Time == _lastPeriphUiTime) return; } catch { }
-        }
-        bool showCard = _cfg?.ShowPeripheralCard ?? true;
+        bool showCard = CardShown("periph", _cfg.ShowPeripheralCard);
         if (PeriphCard != null)
-            PeriphCard.Visibility = showCard ? Visibility.Visible : Visibility.Collapsed;
-        if (!showCard)
         {
-            try { _lastPeriphUiTime = _periph?.Current?.Time ?? _lastPeriphUiTime; } catch { }
-            return;
+            PeriphCard.Visibility = showCard ? Visibility.Visible : Visibility.Collapsed;
+            PeriphCard.Opacity = _hiddenCards.Contains("periph") && _revealHidden ? 0.55 : 1.0;
         }
+        if (!showCard) return;
         if (_periph == null) return;
         PeripheralSnapshot p;
         try { p = _periph.Current; } catch { return; }
         if (p == null) return;
-        _lastPeriphUiTime = p.Time;
 
-        TxtPeriphSummary.Text = p.Summary;
+        _cfg.PeripheralOverrides ??= new();
+        string sig = p.Summary + "|" + string.Join("|", (p.Devices ?? new List<PeripheralInfo>()).Select(d =>
+        {
+            PeripheralOverride ov = null;
+            if (!string.IsNullOrEmpty(d.Key)) _cfg.PeripheralOverrides.TryGetValue(d.Key, out ov);
+            return $"{d.Key}\u0001{d.Name}\u0001{d.Kind}\u0001{d.Connection}\u0001{d.Battery}\u0001{d.Charging}\u0001{ov?.Name}\u0001{ov?.Kind}\u0001{ov?.Connection}";
+        }));
+        if (!force && sig == _periphUiSig) return;
+        _periphUiSig = sig;
+
+        if (TxtPeriphSummary.Text != p.Summary) TxtPeriphSummary.Text = p.Summary;
         PeriphList.Children.Clear();
         if (p.Devices == null || p.Devices.Count == 0) return;
 
-        _cfg.PeripheralOverrides ??= new();
-        Brush subBrush = new SolidColorBrush(Color.FromRgb(0x87, 0x95, 0xA8));
-        Brush dimBrush = new SolidColorBrush(Color.FromRgb(0x5D, 0x6B, 0x7E));
-        Brush nameBrush = new SolidColorBrush(Color.FromRgb(0xE9, 0xEE, 0xF6));
+        Brush subBrush = PeriphSubBrush;
+        Brush dimBrush = PeriphDimBrush;
+        Brush nameBrush = PeriphNameBrush;
         foreach (var d in p.Devices)
         {
             PeripheralOverride ov = null;
@@ -2062,6 +3149,7 @@ private static string FanTabLabel(ChannelView v)
             string dispName = ov != null && !string.IsNullOrWhiteSpace(ov.Name) ? ov.Name.Trim() : (string.IsNullOrWhiteSpace(d.Name) ? "外设" : d.Name);
             string dispKind = ov != null && !string.IsNullOrWhiteSpace(ov.Kind) ? ov.Kind.Trim() : (string.IsNullOrWhiteSpace(d.Kind) ? "其他" : d.Kind);
             if (dispKind == "外设") dispKind = "其他";
+            if (dispKind == "麦克风") dispKind = "麦克";
             string dispConn = ov != null && !string.IsNullOrWhiteSpace(ov.Connection) ? ov.Connection.Trim() : (d.Connection ?? "");
             bool customized = ov != null &&
                 ((!string.IsNullOrWhiteSpace(ov.Name) && !string.Equals(ov.Name.Trim(), d.Name, StringComparison.Ordinal)) ||
@@ -2109,9 +3197,9 @@ private static string FanTabLabel(ChannelView v)
 
             Brush connBrush = dispConn switch
             {
-                "2.4G" => new SolidColorBrush(Color.FromRgb(0x57, 0xA9, 0xFF)),
-                "蓝牙" => new SolidColorBrush(Color.FromRgb(0x4F, 0xC3, 0xF7)),
-                "无线" => new SolidColorBrush(Color.FromRgb(0x3D, 0xDC, 0x97)),
+                "2.4G" => PeriphConn2gBrush,
+                "蓝牙" => PeriphConnBtBrush,
+                "无线" => PeriphConnWirelessBrush,
                 _ => subBrush
             };
             var conn = new TextBlock
@@ -2127,9 +3215,9 @@ private static string FanTabLabel(ChannelView v)
             row.Children.Add(conn);
 
             Brush batBrush = nameBrush;
-            if (d.Charging) batBrush = new SolidColorBrush(Color.FromRgb(0x3D, 0xDC, 0x97));
-            else if (d.Battery.HasValue && d.Battery.Value <= 20) batBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0x6B, 0x6B));
-            else if (d.Battery.HasValue && d.Battery.Value <= 40) batBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0xD1, 0x66));
+            if (d.Charging) batBrush = PeriphBatChargeBrush;
+            else if (d.Battery.HasValue && d.Battery.Value <= 20) batBrush = PeriphBatLowBrush;
+            else if (d.Battery.HasValue && d.Battery.Value <= 40) batBrush = PeriphBatMidBrush;
             var bat = new TextBlock
             {
                 Text = d.BatteryText ?? "—",
@@ -2203,121 +3291,7 @@ private static string FanTabLabel(ChannelView v)
 
     private static FrameworkElement CreatePeripheralKindIcon(string kind)
     {
-        string k = kind ?? "";
-        Brush iconBrush = new SolidColorBrush(Color.FromRgb(0x87, 0x97, 0xAD));
-        var canvas = new Canvas { Width = 16, Height = 16, SnapsToDevicePixels = true };
-        if (k == "键盘")
-        {
-            var body = new System.Windows.Shapes.Rectangle
-            {
-                Width = 14.4, Height = 10.6, RadiusX = 2.2, RadiusY = 2.2,
-                Stroke = iconBrush, StrokeThickness = 1.1
-            };
-            Canvas.SetLeft(body, 0.8); Canvas.SetTop(body, 2.7); canvas.Children.Add(body);
-            for (int row = 0; row < 2; row++)
-            for (int col = 0; col < 4; col++)
-            {
-                var key = new System.Windows.Shapes.Rectangle
-                {
-                    Width = 1.55, Height = 1.55, RadiusX = 0.45, RadiusY = 0.45, Fill = iconBrush
-                };
-                Canvas.SetLeft(key, 3.7 + col * 2.45);
-                Canvas.SetTop(key, 5.3 + row * 2.2);
-                canvas.Children.Add(key);
-            }
-            var space = new System.Windows.Shapes.Rectangle
-            {
-                Width = 5.8, Height = 1.45, RadiusX = 0.45, RadiusY = 0.45, Fill = iconBrush
-            };
-            Canvas.SetLeft(space, 5.1); Canvas.SetTop(space, 9.9); canvas.Children.Add(space);
-        }
-        else if (k == "鼠标")
-        {
-            var body = new System.Windows.Shapes.Rectangle
-            {
-                Width = 8.4, Height = 13.2, RadiusX = 4.2, RadiusY = 4.2,
-                Stroke = iconBrush, StrokeThickness = 1.15
-            };
-            Canvas.SetLeft(body, 3.8); Canvas.SetTop(body, 1.4); canvas.Children.Add(body);
-            var wheel = new System.Windows.Shapes.Rectangle
-            {
-                Width = 1.6, Height = 3.3, RadiusX = 0.8, RadiusY = 0.8, Fill = iconBrush
-            };
-            Canvas.SetLeft(wheel, 7.2); Canvas.SetTop(wheel, 3.7); canvas.Children.Add(wheel);
-            var mid = new System.Windows.Shapes.Rectangle
-            {
-                Width = 5.2, Height = 0.9, RadiusX = 0.4, RadiusY = 0.4, Fill = iconBrush, Opacity = 0.75
-            };
-            Canvas.SetLeft(mid, 5.4); Canvas.SetTop(mid, 8.7); canvas.Children.Add(mid);
-        }
-        else if (k == "麦克风")
-        {
-            var capsule = new System.Windows.Shapes.Rectangle
-            {
-                Width = 5.6, Height = 8.4, RadiusX = 2.8, RadiusY = 2.8,
-                Stroke = iconBrush, StrokeThickness = 1.15
-            };
-            Canvas.SetLeft(capsule, 5.2); Canvas.SetTop(capsule, 1.3); canvas.Children.Add(capsule);
-            var cradle = new System.Windows.Shapes.Path
-            {
-                Data = Geometry.Parse("M3.5,7.2 L3.5,7.9 A4.5,4.5 0 0 0 12.5,7.9 L12.5,7.2"),
-                Stroke = iconBrush,
-                StrokeThickness = 1.2,
-                StrokeStartLineCap = PenLineCap.Round,
-                StrokeEndLineCap = PenLineCap.Round,
-                StrokeLineJoin = PenLineJoin.Round
-            };
-            canvas.Children.Add(cradle);
-            var stem = new System.Windows.Shapes.Line
-            {
-                X1 = 8, Y1 = 12.3, X2 = 8, Y2 = 14.5,
-                Stroke = iconBrush, StrokeThickness = 1.2,
-                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
-            };
-            canvas.Children.Add(stem);
-            var baseLine = new System.Windows.Shapes.Line
-            {
-                X1 = 5.0, Y1 = 14.5, X2 = 11.0, Y2 = 14.5,
-                Stroke = iconBrush, StrokeThickness = 1.2,
-                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round
-            };
-            canvas.Children.Add(baseLine);
-        }
-        else if (k == "音频")
-        {
-            var band = new System.Windows.Shapes.Path
-            {
-                Data = Geometry.Parse("M3.1,8.9 L3.1,7.9 A4.9,4.9 0 0 1 12.9,7.9 L12.9,8.9"),
-                Stroke = iconBrush,
-                StrokeThickness = 1.25,
-                StrokeStartLineCap = PenLineCap.Round,
-                StrokeEndLineCap = PenLineCap.Round,
-                StrokeLineJoin = PenLineJoin.Round
-            };
-            canvas.Children.Add(band);
-            var cupL = new System.Windows.Shapes.Rectangle
-            {
-                Width = 3.1, Height = 5.8, RadiusX = 1.45, RadiusY = 1.45, Fill = iconBrush
-            };
-            Canvas.SetLeft(cupL, 1.1); Canvas.SetTop(cupL, 8.1); canvas.Children.Add(cupL);
-            var cupR = new System.Windows.Shapes.Rectangle
-            {
-                Width = 3.1, Height = 5.8, RadiusX = 1.45, RadiusY = 1.45, Fill = iconBrush
-            };
-            Canvas.SetLeft(cupR, 11.8); Canvas.SetTop(cupR, 8.1); canvas.Children.Add(cupR);
-        }
-        else
-        {
-            var dot = new System.Windows.Shapes.Ellipse { Width = 5, Height = 5, Fill = iconBrush };
-            Canvas.SetLeft(dot, 5.5); Canvas.SetTop(dot, 5.5); canvas.Children.Add(dot);
-        }
-        return new Viewbox
-        {
-            Width = 14, Height = 14, Child = canvas,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 4, 0),
-            IsHitTestVisible = false
-        };
+        return PeripheralIcons.CreateKind(kind);
     }
 
     private void SetStrip_Click(object sender, RoutedEventArgs e)
@@ -2330,21 +3304,16 @@ private static string FanTabLabel(ChannelView v)
         RefreshFromLatest(true);
     }
 
-    private void SetAlarm_Click(object sender, RoutedEventArgs e)
+    private void UpdateAutoStartButton()
     {
-        _cfg.AlarmEnabled = !_cfg.AlarmEnabled;
-        _save();
-        _svc.Kick();
-        SyncSettingsUi();
+        if (BtnSetAutoStart == null) return;
+        bool on = false;
+        try { on = Autostart.IsEnabled(); } catch { }
+        BtnSetAutoStart.Content = on ? "开机自启 开" : "开机自启 关";
+        SetChipActive(BtnSetAutoStart, on);
     }
 
-    private void SetCsv_Click(object sender, RoutedEventArgs e)
-    {
-        _cfg.LogCsv = !_cfg.LogCsv;
-        _save();
-        SyncSettingsUi();
-    }
-
+    
     
     private void SetAutoStart_Click(object sender, RoutedEventArgs e)
     {
@@ -2352,7 +3321,7 @@ private static string FanTabLabel(ChannelView v)
         bool ok = Autostart.SetEnabled(!cur);
         if (!ok) Notify?.Invoke("HubSMX 开机自启", "设置开机自启失败，请确认程序以管理员身份运行。");
         else Notify?.Invoke("HubSMX 开机自启", !cur ? "已开启：登录 Windows 后自动在托盘运行。" : "已关闭开机自启。");
-        SyncSettingsUi();
+        UpdateAutoStartButton();
     }
 
     private void SetPoll_Click(object sender, RoutedEventArgs e)
@@ -2495,69 +3464,130 @@ private static string FanTabLabel(ChannelView v)
         var cc = _svc.GetConfig(id);
         cc.Mode = FanMode.Curve;
         // CurveGraph 改的就是 cc.Points 里的点：拖动/加点/删点/输入后立即生效、立即保存
+        // 保留当前已选预设，等用户点“保存预设”再把当前曲线写回该作用域的预设
         _svc.ResetCurveState(id);
-        _cfg.ActivePreset = "";
         UpdateCurveLive(ui, cc);
         SyncCurveSelection(ui);
-        foreach (var kv in _presetButtons) SetChipActive(kv.Value, kv.Key == _cfg.ActivePreset);
+        string activeKey = _svc.GetActivePreset(id);
+        foreach (var kv in _presetButtons) SetChipActive(kv.Value, kv.Key == activeKey);
         _save();
         _svc.Kick();
     }
 
     private void OnCurveSourceChanged(string id, string key)
     {
+        if (id == GlobalFanId && key != TempSources.GlobalKey) return;
         var cc = _svc.GetConfig(id);
         cc.TempSource = key;
         cc.Mode = FanMode.Curve;
         _svc.ResetCurveState(id);
-        _cfg.ActivePreset = "";
         _save();
         _svc.Kick();
         RefreshFromLatest(true);
     }
 
-    private void OnCurveTemplateClicked(string id, ChannelUi ui, string key)
+    private static bool CurvePointsEqual(IReadOnlyList<CurvePoint> a, IReadOnlyList<CurvePoint> b)
     {
+        if (a == null || b == null || a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (Math.Abs(a[i].T - b[i].T) > 0.01 || Math.Abs(a[i].P - b[i].P) > 0.01)
+                return false;
+        }
+        return true;
+    }
+
+    private void UpdateSavePresetButton(ChannelUi ui, ChannelConfig cc)
+    {
+        if (ui?.BtnSavePreset == null) return;
+        string scope = ui.Id ?? "";
+        bool global = scope == GlobalFanId;
+        string key = _svc.GetActivePreset(scope);
+        bool hasPreset = !string.IsNullOrEmpty(key);
+        bool dirty = hasPreset && cc?.Points != null && !CurvePointsEqual(cc.Points, _svc.GetPresetPoints(key, scope));
+        ui.BtnSavePreset.IsEnabled = dirty;
+        ui.BtnSavePreset.Background = dirty ? UiPalette.AccentDeep : UiPalette.ChipBg;
+        ui.BtnSavePreset.Foreground = dirty ? Brushes.White : UiPalette.Dim;
+        ui.BtnSavePreset.Opacity = dirty ? 1 : 0.55;
+        string scopeLabel = global ? "全局" : "当前风扇";
+        ui.BtnSavePreset.ToolTip = !hasPreset
+            ? "先点击静音 / 低速 / 高速预设，再拖动曲线后保存"
+            : dirty
+                ? $"把当前曲线保存到{scopeLabel}「{CurvePresets.Label(key)}」预设" + (global ? "，并应用到全部风扇" : "")
+                : $"当前曲线与{scopeLabel}「{CurvePresets.Label(key)}」预设一致";
+    }
+
+    private void SaveCurrentCurveToPreset(string id)
+    {
+        string key = _svc.GetActivePreset(id);
+        if (string.IsNullOrEmpty(key)) return;
         var cc = _svc.GetConfig(id);
-        cc.Points = CurvePresets.Get(key);
-        cc.Mode = FanMode.Curve;
-        _svc.ResetCurveState(id);
-        _cfg.ActivePreset = "";
-        ui.Graph.Points = cc.Points;
-        ui.Graph.SelectedIndex = -1;
-        ui.Graph.InvalidateVisual();
-        UpdateCurveLive(ui, cc);
-        SyncCurveSelection(ui);
-        foreach (var kv in _presetButtons) SetChipActive(kv.Value, kv.Key == _cfg.ActivePreset);
+        if (cc?.Points == null || cc.Points.Count < 2) return;
+        if (id == GlobalFanId) _svc.SaveGlobalPreset(key, cc.Points);
+        else _svc.SaveChannelPreset(id, key, cc.Points);
         _save();
-        _svc.Kick();
+        RefreshFromLatest(true);
     }
 
     private void UpdateCurveLive(ChannelUi ui, ChannelConfig cc)
     {
         if (ui?.Graph == null || cc == null) return;
-        var pts = cc.Points ?? CurvePresets.Get("balanced");
+        string scope = ui.Id ?? "";
+        bool global = scope == GlobalFanId;
+        var pts = cc.Points ?? _svc.GetPresetPoints("low", scope);
         if (!ReferenceEquals(ui.Graph.Points, pts))
         {
             ui.Graph.Points = pts;
             ui.Graph.InvalidateVisual();
         }
         var s = _svc.Latest;
-        double? t = s != null && cc.TempSource != null && s.TempsByKey.TryGetValue(cc.TempSource, out var tv) ? tv : null;
-        double? pwm = t.HasValue ? Math.Clamp(Math.Round(CurveMath.Eval(pts, t.Value)), 0, 100) : null;
-        ui.Graph.LiveTemp = t;
-        ui.Graph.LivePwm = pwm;
+        double? t = null;
+        double? pwm = null;
+        if (global)
+        {
+            double? cpuT = null, gpuT = null;
+            if (s != null)
+            {
+                s.TempsByKey.TryGetValue("cpu.package", out cpuT);
+                s.TempsByKey.TryGetValue("gpu.core", out gpuT);
+            }
+            t = cpuT.HasValue && gpuT.HasValue ? Math.Max(cpuT.Value, gpuT.Value) : cpuT ?? gpuT;
+            pwm = t.HasValue ? Math.Clamp(Math.Round(CurveMath.Eval(pts, t.Value)), 0, 100) : null;
+            ui.Graph.LiveTemp = cpuT;
+            ui.Graph.LivePwm = cpuT.HasValue ? Math.Clamp(Math.Round(CurveMath.Eval(pts, cpuT.Value)), 0, 100) : null;
+            ui.Graph.LiveColor = UiPalette.Accent;
+            ui.Graph.LiveTemp2 = gpuT;
+            ui.Graph.LivePwm2 = gpuT.HasValue ? Math.Clamp(Math.Round(CurveMath.Eval(pts, gpuT.Value)), 0, 100) : null;
+            ui.Graph.LiveColor2 = UiPalette.Ok;
+            if (ui.TxtGlobalTemps != null)
+            {
+                ui.TxtGlobalTemps.Visibility = Visibility.Visible;
+                ui.TxtGlobalTemps.Text = $"CPU 封装 {(cpuT.HasValue ? $"{cpuT.Value:0}℃" : "--")} · 显卡核心 {(gpuT.HasValue ? $"{gpuT.Value:0}℃" : "--")} · 按较高温控制";
+            }
+        }
+        else
+        {
+            t = s != null && cc.TempSource != null && s.TempsByKey.TryGetValue(cc.TempSource, out var tv) ? tv : null;
+            pwm = t.HasValue ? Math.Clamp(Math.Round(CurveMath.Eval(pts, t.Value)), 0, 100) : null;
+            ui.Graph.LiveTemp = t;
+            ui.Graph.LivePwm = pwm;
+            ui.Graph.LiveColor = UiPalette.Warn;
+            ui.Graph.LiveTemp2 = null;
+            ui.Graph.LivePwm2 = null;
+            if (ui.TxtGlobalTemps != null) ui.TxtGlobalTemps.Visibility = Visibility.Collapsed;
+        }
         ui.Graph.InvalidateVisual();
         var curV = s?.Channels?.FirstOrDefault(c => c.Id == ui.Id);
         foreach (var kv in ui.SrcButtons)
         {
-            bool allowed = curV == null || TempSources.AllowedForKind(curV.Kind, kv.Key);
+            bool allowed = global ? kv.Key == TempSources.GlobalKey : (curV == null || TempSources.AllowedForKind(curV.Kind, kv.Key));
             kv.Value.Visibility = allowed ? Visibility.Visible : Visibility.Collapsed;
-            if (allowed) SetChipActive(kv.Value, kv.Key == cc.TempSource);
+            if (allowed) SetChipActive(kv.Value, kv.Key == (global ? TempSources.GlobalKey : cc.TempSource));
         }
         ui.TxtCurveLive.Text = t.HasValue
-            ? $"当前 {TempSources.Label(cc.TempSource)} {t.Value:0}℃ → 目标占空比 {pwm:0}%（实时生效）"
+            ? $"当前 {TempSources.Label(global ? TempSources.GlobalKey : cc.TempSource)} {t.Value:0}℃ → 目标占空比 {pwm:0}%（实时生效）"
             : "等待温度数据…拖动圆点：横轴 30–95℃，纵轴 0–100%";
+        UpdateSavePresetButton(ui, cc);
     }
 
     // ---------- 面板高度拖拽 ----------

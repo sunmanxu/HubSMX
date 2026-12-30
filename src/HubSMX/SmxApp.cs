@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -59,8 +59,7 @@ public sealed class SmxApp : IDisposable
         }));
         _tray.ExitRequested += () => Application.Current.Dispatcher.BeginInvoke(new Action(Exit));
 
-        _svc.AlarmTriggered += msg => Application.Current.Dispatcher.BeginInvoke(new Action(() => _tray.Balloon("HubSMX 高温保护", msg)));
-
+        
         // 每次采样完成后：更新托盘动态温度图标 + 提示文字
         _svc.SnapshotReady += s => Application.Current.Dispatcher.BeginInvoke(new Action(() =>
         {
@@ -171,7 +170,13 @@ public sealed class SmxApp : IDisposable
                 t1.Tick += (_, __) =>
                 {
                     t1.Stop();
-                    try { _win.DebugOpenPage(shotPage); }
+                    try
+                    {
+                        if (string.Equals(shotPage, "update", StringComparison.OrdinalIgnoreCase))
+                            UpdateDialog.Open(UpdateService.LastResult);
+                        else
+                            _win.DebugOpenPage(shotPage);
+                    }
                     catch (Exception ex) { try { System.IO.File.WriteAllText(shotPath + ".pageerr", ex.ToString()); } catch { } }
                 };
                 t1.Start();
@@ -179,7 +184,13 @@ public sealed class SmxApp : IDisposable
                 t2.Tick += (_, __) =>
                 {
                     t2.Stop();
-                    try { _win.RenderToPng(shotPath); }
+                    try
+                    {
+                        if (string.Equals(shotPage, "update", StringComparison.OrdinalIgnoreCase) && UpdateDialog.Current != null)
+                            UpdateDialog.Current.RenderToPng(shotPath);
+                        else
+                            _win.RenderToPng(shotPath);
+                    }
                     catch (Exception ex)
                     {
                         try { System.IO.File.WriteAllText(shotPath + ".err", ex.ToString()); } catch { }
@@ -206,12 +217,20 @@ public sealed class SmxApp : IDisposable
             if (_exiting) return;
             var r = await UpdateService.CheckAsync().ConfigureAwait(false);
             if (_exiting || r == null || !r.UpdateAvailable) return;
-            var app = Application.Current;
-            if (app == null) return;
-            _ = app.Dispatcher.BeginInvoke(new Action(() =>
+            // 自动下载并静默安装：校验通过后直接解压、覆盖安装并自动重启
+            bool downloaded = await UpdateService.DownloadAsync(r).ConfigureAwait(false);
+            if (!downloaded || _exiting) return;
+            string source = await UpdateService.ExtractDownloadedAsync(r).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(source) || _exiting) return;
+            if (!UpdateService.LaunchInstaller(source, out string err))
             {
-                try { if (!_exiting) UpdateDialog.ShowUpdate(r); } catch { }
-            }));
+                UpdateService.SetDownloadError("自动安装失败：" + err);
+                LogUtil.WriteError("update", "自动安装失败：" + err);
+                return;
+            }
+            await System.Threading.Tasks.Task.Delay(350).ConfigureAwait(false);
+            if (_exiting) return;
+            try { Application.Current?.Dispatcher.BeginInvoke(new Action(Exit)); } catch { }
         }
         catch { }
     }

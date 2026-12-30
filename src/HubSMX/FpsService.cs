@@ -47,6 +47,7 @@ public sealed class FpsService : IDisposable
     private volatile bool _running;
     private volatile bool _want;
     private Thread _reader, _errReader;
+    private DateTime _retryAtUtc = DateTime.MaxValue;
     private FpsSnapshot _current = new();
     private FpsSnapshot _lastGood;
     private DateTime _lastGoodAtUtc;
@@ -61,7 +62,29 @@ public sealed class FpsService : IDisposable
     public void SetEnabled(bool on)
     {
         _want = on;
-        if (on) Start(); else Stop();
+        if (on) { _retryAtUtc = DateTime.MinValue; Start(); }
+        else Stop();
+    }
+
+    private static bool HasExitedSafe(Process p)
+    {
+        try { return p == null || p.HasExited; } catch { return true; }
+    }
+
+    private void CleanupProcessOnly()
+    {
+        var p = _pm;
+        _pm = null;
+        try
+        {
+            if (p != null && !HasExitedSafe(p))
+            {
+                try { p.Kill(true); } catch { }
+                try { p.WaitForExit(300); } catch { }
+            }
+        }
+        catch { }
+        try { p?.Dispose(); } catch { }
     }
 
     private string PresentMonPath()
@@ -74,22 +97,18 @@ public sealed class FpsService : IDisposable
 
     private void Start()
     {
-        if (_running) return;
+        if (_running && _pm != null && !HasExitedSafe(_pm)) return;
+        _running = false;
+        CleanupProcessOnly();
         string pm = PresentMonPath();
         if (pm == null)
         {
+            _retryAtUtc = DateTime.MaxValue;
             _current = new FpsSnapshot { Status = "缺少 PresentMon.exe" };
             return;
         }
         try
         {
-            lock (_lock)
-            {
-                _frames.Clear();
-                _pidNames.Clear();
-                _lastGood = null;
-                _lastGoodAtUtc = default;
-            }
             var psi = new ProcessStartInfo
             {
                 FileName = pm,
@@ -101,38 +120,41 @@ public sealed class FpsService : IDisposable
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8
             };
-            _pm = Process.Start(psi);
-            if (_pm == null) { _current = new FpsSnapshot { Status = "PresentMon 启动失败" }; return; }
+            var proc = Process.Start(psi);
+            if (proc == null)
+            {
+                _retryAtUtc = DateTime.UtcNow.AddSeconds(2);
+                _current = new FpsSnapshot { Status = "PresentMon 启动失败" };
+                return;
+            }
+            _pm = proc;
             _running = true;
+            _retryAtUtc = DateTime.MaxValue;
             _current = new FpsSnapshot { Status = "等待帧数据…" };
-            _reader = new Thread(ReadStdout) { IsBackground = true, Name = "HubSMX.FpsReader" };
+            _reader = new Thread(() => ReadStdout(proc)) { IsBackground = true, Name = "HubSMX.FpsReader" };
             _reader.Start();
-            _errReader = new Thread(ReadStderr) { IsBackground = true, Name = "HubSMX.FpsErr" };
+            _errReader = new Thread(() => ReadStderr(proc)) { IsBackground = true, Name = "HubSMX.FpsErr" };
             _errReader.Start();
             _calcTimer.Change(200, 250);
         }
         catch (Exception ex)
         {
+            LogUtil.WriteErrorDedup("fps", "PresentMon 启动失败: " + ex.Message);
             _running = false;
+            CleanupProcessOnly();
+            _retryAtUtc = DateTime.UtcNow.AddSeconds(2);
             _current = new FpsSnapshot { Status = "FPS 不可用: " + ex.Message };
+            try { _calcTimer.Change(250, 250); } catch { }
         }
     }
 
     private void Stop()
     {
+        _want = false;
+        _retryAtUtc = DateTime.MaxValue;
         try { _calcTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
         _running = false;
-        try
-        {
-            if (_pm != null && !_pm.HasExited)
-            {
-                try { _pm.Kill(true); } catch { }
-                try { _pm.WaitForExit(500); } catch { }
-            }
-        }
-        catch { }
-        try { _pm?.Dispose(); } catch { }
-        _pm = null;
+        CleanupProcessOnly();
         // 杀掉进程后清理可能残留的 ETW 会话，避免下次启动失败
         try
         {
@@ -159,28 +181,29 @@ public sealed class FpsService : IDisposable
         _current = new FpsSnapshot { Status = "未开启" };
     }
 
-    private void ReadStderr()
+    private void ReadStderr(Process proc)
     {
         try
         {
-            while (_running && _pm != null)
+            while (true)
             {
-                string line = _pm.StandardError.ReadLine();
-                if (line == null) break;
+                string line = proc.StandardError.ReadLine();
+                if (line == null || !ReferenceEquals(_pm, proc)) break;
             }
         }
         catch { }
     }
 
-    private void ReadStdout()
+    private void ReadStdout(Process proc)
     {
         int pidCol = -1, msCol = -1;
         try
         {
-            while (_running && _pm != null)
+            while (true)
             {
-                string line = _pm.StandardOutput.ReadLine();
+                string line = proc.StandardOutput.ReadLine();
                 if (line == null) break;
+                if (!ReferenceEquals(_pm, proc)) break;
                 if (line.Length == 0) continue;
                 var cols = SplitCsv(line);
                 if (pidCol < 0)
@@ -265,9 +288,24 @@ public sealed class FpsService : IDisposable
 
     private void Compute()
     {
-        if (!_running) return;
+        if (!_want) return;
         try
         {
+            if (_running && _pm != null && HasExitedSafe(_pm))
+            {
+                _running = false;
+                CleanupProcessOnly();
+                _retryAtUtc = DateTime.UtcNow.AddSeconds(2);
+                _current = new FpsSnapshot { Status = "等待帧数据…", Time = DateTime.Now };
+                LogUtil.WriteErrorDedup("fps", "PresentMon 意外退出，正在自动重启");
+            }
+            if (!_running)
+            {
+                if (DateTime.UtcNow < _retryAtUtc) return;
+                _retryAtUtc = DateTime.MinValue;
+                Start();
+                if (!_running) { _retryAtUtc = DateTime.UtcNow.AddSeconds(3); return; }
+            }
             uint fgPid = 0;
             try
             {

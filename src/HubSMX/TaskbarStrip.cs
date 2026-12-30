@@ -101,7 +101,6 @@ public sealed class TaskbarStrip : Form
     private double[] _powerTrend = Array.Empty<double>();
     private double? _lastPower;
     private DateTime _lastClickAt = DateTime.MinValue;
-    private Point _lastClickPos;
     private bool _tagVisible;
     private Color _tagBg = Color.FromArgb(0x33, 0xD6, 0x5C, 0x5C);
     private Color _tagFg = Color.FromArgb(0xFF, 0xD2, 0xD2);
@@ -160,24 +159,7 @@ public sealed class TaskbarStrip : Form
         Cursor = Cursors.Hand;
 
         MouseEnter += (_, __) => { try { if (!IsForegroundFullscreen()) _onHover?.Invoke(); } catch { } };
-        // 仅当设置开启时，双击数据条才打开主页面；默认关闭，单击不触发
-        MouseUp += (_, e) =>
-        {
-            if (e.Button != MouseButtons.Left || !_cfg.DoubleClickStripOpen) return;
-            var now = DateTime.UtcNow;
-            bool dbl = (now - _lastClickAt).TotalMilliseconds <= SystemInformation.DoubleClickTime
-                && Math.Abs(e.X - _lastClickPos.X) <= 4 && Math.Abs(e.Y - _lastClickPos.Y) <= 4;
-            if (dbl)
-            {
-                _lastClickAt = DateTime.MinValue;
-                try { _onClick?.Invoke(); } catch { }
-            }
-            else
-            {
-                _lastClickAt = now;
-                _lastClickPos = e.Location;
-            }
-        };
+        // 数据条仅悬停展开，不再响应双击打开
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
         _timer.Tick += (_, __) => TimerTick();
@@ -591,12 +573,7 @@ public sealed class TaskbarStrip : Form
             bool tagVis = false;
             string tag = "";
             Color tagBg = Hex("#33D65C5C"), tagFg = Hex("#FFD2D2");
-            if (s.AlarmActive)
-            {
-                tag = "高温保护"; tagVis = true;
-                tagBg = Hex("#33D65C5C"); tagFg = Hex("#FFD2D2");
-            }
-            else if (s.BoostActive && s.BoostRemainingSec > 0)
+            if (s.BoostActive && s.BoostRemainingSec > 0)
             {
                 int m = s.BoostRemainingSec / 60, sec = s.BoostRemainingSec % 60;
                 tag = $"全速 {m}:{sec:00}"; tagVis = true;

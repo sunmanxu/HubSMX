@@ -25,8 +25,10 @@ public partial class DashboardWindow : Window
     private readonly DispatcherTimer _dispTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private int _dispPasses;
     private bool _shown;
+    private ClickOutsideDismiss _dashMenuDismiss;
 
     private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_NOACTIVATE = 0x08000000;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
 
@@ -152,6 +154,8 @@ public partial class DashboardWindow : Window
                 IntPtr hwnd = new WindowInteropHelper(this).Handle;
                 int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
                 ex |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                if (_cfg.DashboardClickThrough) ex |= WS_EX_TRANSPARENT;
+                else ex &= ~WS_EX_TRANSPARENT;
                 SetWindowLong(hwnd, GWL_EXSTYLE, ex);
             }
             catch { }
@@ -180,6 +184,19 @@ public partial class DashboardWindow : Window
         try { Opacity = Math.Clamp(value, 0.2, 1.0); } catch { }
     }
 
+    public void SetClickThrough(bool on)
+    {
+        try
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
+            ex = on ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
+            SetWindowLong(hwnd, GWL_EXSTYLE, ex);
+        }
+        catch { }
+    }
+
     public void ShowDashboard()
     {
         if (!_shown)
@@ -188,6 +205,7 @@ public partial class DashboardWindow : Window
             SetOpacity(_cfg.DashboardOpacity);
             // 先按内容测量宽度，再决定默认位置
             Show();
+            SetClickThrough(_cfg.DashboardClickThrough);
             UpdateLayout();
             PositionFromConfig();
             _timer.Start();
@@ -197,6 +215,7 @@ public partial class DashboardWindow : Window
         {
             if (!IsVisible) Show();
             SetOpacity(_cfg.DashboardOpacity);
+            SetClickThrough(_cfg.DashboardClickThrough);
             _timer.Start();
             UpdateData();
         }
@@ -205,6 +224,7 @@ public partial class DashboardWindow : Window
     public void HideDashboard()
     {
         _shown = false;
+        CloseDashMenu();
         try { _timer.Stop(); } catch { }
         try { if (IsVisible) Hide(); } catch { }
     }
@@ -212,6 +232,7 @@ public partial class DashboardWindow : Window
     public void CloseForExit()
     {
         _shown = false;
+        CloseDashMenu();
         try { _timer.Stop(); } catch { }
         try { Close(); } catch { }
     }
@@ -227,6 +248,31 @@ public partial class DashboardWindow : Window
             Top = wa.Top;
         }
         catch { }
+    }
+
+    private void DashMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            _dashMenuDismiss?.Dispose();
+            _dashMenuDismiss = new ClickOutsideDismiss(
+                () => (PresentationSource.FromVisual(DashMenu) as HwndSource)?.Handle ?? IntPtr.Zero,
+                () => { try { if (DashMenu.IsOpen) DashMenu.IsOpen = false; } catch { } });
+        }
+        catch { }
+    }
+
+    private void DashMenu_Closed(object sender, RoutedEventArgs e)
+    {
+        try { _dashMenuDismiss?.Dispose(); } catch { }
+        _dashMenuDismiss = null;
+    }
+
+    private void CloseDashMenu()
+    {
+        try { if (DashMenu != null && DashMenu.IsOpen) DashMenu.IsOpen = false; } catch { }
+        try { _dashMenuDismiss?.Dispose(); } catch { }
+        _dashMenuDismiss = null;
     }
 
     private void MenuClose_Click(object sender, RoutedEventArgs e)

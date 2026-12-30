@@ -92,11 +92,70 @@
             </Setter>
         </Style>
 
+        <Style x:Key="UpdatePrimaryBtn" TargetType="Button" BasedOn="{StaticResource ChipBtn}">
+            <Setter Property="Background" Value="#2D7FE0"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Opacity" Value="0.55"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
         <Style x:Key="CardBorder" TargetType="Border">
             <Setter Property="Background" Value="{StaticResource CardB}"/>
             <Setter Property="BorderBrush" Value="{StaticResource LineB}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="CornerRadius" Value="12"/>
+        </Style>
+
+        <!-- 卡片右键菜单：圆角深色、不透明，避免系统默认菜单的灰白小气泡观感 -->
+        <Style x:Key="CardContextMenu" TargetType="ContextMenu">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="HasDropShadow" Value="True"/>
+            <Setter Property="MinWidth" Value="148"/>
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
+            <Setter Property="Background" Value="#141C28"/>
+            <Setter Property="BorderBrush" Value="#31445C"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContextMenu">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CardMenuItem" TargetType="MenuItem">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="Foreground" Value="#E9EEF6"/>
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="bd" Background="Transparent" CornerRadius="6" Padding="9,0" Height="{TemplateBinding Height}">
+                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#22354E"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
 
         <!-- 深色细滚动条 -->
@@ -145,10 +204,7 @@
         </Style>
     </Window.Resources>
 
-    <Border x:Name="Root" CornerRadius="16" BorderThickness="1" BorderBrush="#2B3A4E" Margin="10">
-        <Border.Effect>
-            <DropShadowEffect BlurRadius="22" ShadowDepth="4" Opacity="0.55" Color="#000000"/>
-        </Border.Effect>
+    <Border x:Name="Root" CornerRadius="16" BorderThickness="1" BorderBrush="#2B3A4E" Margin="0">
         <Border.Background>
             <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                 <GradientStop Color="#FA131A24" Offset="0"/>
@@ -194,6 +250,8 @@
                     </StackPanel>
                 </Button>
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Background="Transparent">
+                    <Button x:Name="BtnEye" Style="{StaticResource IconBtn}" Content="&#xED1A;" ToolTip="显示被右键隐藏的卡片" Click="BtnEye_Click"/>
+                    <Button x:Name="BtnUnlock" Style="{StaticResource IconBtn}" Content="&#xE72E;" ToolTip="已锁定位置 · 点击解锁后可拖动顶栏移动" Click="BtnUnlock_Click"/>
                     <Button x:Name="BtnPin" Style="{StaticResource IconBtn}" ToolTip="固定面板（鼠标移开后不收起）" Click="BtnPin_Click">
                         <TextBlock Text="&#xE718;" FontFamily="Segoe MDL2 Assets" FontSize="12"
                                    RenderTransformOrigin="0.5,0.5">
@@ -222,10 +280,13 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
                     <!-- 温度主卡片 -->
-                    <Grid Grid.Row="0" Height="112">
+                    <Grid x:Name="TempCard" Grid.Row="0" Height="112" Tag="temp" Background="Transparent" PreviewMouseRightButtonUp="Card_RightClick">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="10"/>
@@ -285,15 +346,118 @@
                         </Border>
                     </Grid>
 
-                    <!-- 高温提示 -->
-                    <Border x:Name="AlarmBar" Grid.Row="1" Visibility="Collapsed" Background="#3A1618" BorderBrush="#7A2E33" BorderThickness="1" CornerRadius="10" Padding="10,7" Margin="0,10,0,0">
-                        <TextBlock x:Name="TxtAlarm" Text="" FontSize="11.5" Foreground="#FFB4B4" TextWrapping="Wrap"/>
-                    </Border>
-
                     <!-- 副传感器 / 网络 / 磁盘信息已移至设置页，可按开关添加到任务栏 -->
 
-                    <!-- 屏幕亮度（DDC/CI） -->
-                    <Border Grid.Row="3" Style="{StaticResource CardBorder}" Padding="10,7,10,4" Margin="0,0,0,8">
+                    <!-- 显卡功耗上限（nvidia-smi，紧挨屏幕亮度上方） -->
+                    <Border x:Name="GpuPowerCard" Grid.Row="10" Style="{StaticResource CardBorder}" Padding="10,7,10,4" Margin="0,8,0,0" Tag="gpu_power" PreviewMouseRightButtonUp="Card_RightClick">
+                        <StackPanel>
+                            <DockPanel>
+                                <TextBlock x:Name="TxtGpuPowerVal" DockPanel.Dock="Right" Text="-- W" FontSize="12" FontWeight="SemiBold" Foreground="#3DDC97" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="TxtGpuPowerWatts" DockPanel.Dock="Right" Text="" FontSize="10.5" FontWeight="SemiBold" Foreground="#AEB9C9" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="显卡功耗上限" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="TxtGpuPowerModel" Text="" FontSize="9.5" FontWeight="Light" Foreground="{StaticResource DimB}" VerticalAlignment="Center" Margin="8,0,0,0" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="TxtGpuPowerRange" Text="" FontSize="9.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <local:PwmSlider x:Name="SlGpuPower" Height="26" Min="-55" Max="9" Value="-42" Margin="0,1,0,0" Accent="#3DDC97" Interactive="False"/>
+                            <DockPanel Margin="2,0,2,2">
+                                <TextBlock x:Name="TxtGpuPowerMin" DockPanel.Dock="Left" Text="" FontSize="9" Foreground="{StaticResource DimB}"/>
+                                <TextBlock x:Name="TxtGpuPowerMax" DockPanel.Dock="Right" Text="" FontSize="9" Foreground="{StaticResource DimB}"/>
+                                <TextBlock Text="左拉最低 · 右拉最高" FontSize="9" Foreground="{StaticResource DimB}" HorizontalAlignment="Center"/>
+                            </DockPanel>
+                            <TextBlock x:Name="TxtGpuPowerTip" Text="" FontSize="8.5" Foreground="{StaticResource DimB}" TextWrapping="Wrap" LineHeight="11.5" Margin="2,2,2,1"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 近 10 分钟走势（多指标切换） -->
+                    <Border x:Name="ChartCard" Grid.Row="4" Style="{StaticResource CardBorder}" Padding="10,6,10,4" Margin="0,8,0,8" Tag="chart" PreviewMouseRightButtonUp="Card_RightClick">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <DockPanel Grid.Row="0">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse x:Name="ChartDotA" Width="6" Height="6" Fill="#57A9FF" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                    <TextBlock x:Name="ChartLabelA" Text="CPU" FontSize="9.5" Foreground="{StaticResource SubB}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <Ellipse x:Name="ChartDotB" Width="6" Height="6" Fill="#3DDC97" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                    <TextBlock x:Name="ChartLabelB" Text="GPU" FontSize="9.5" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
+                                    <Ellipse x:Name="ChartDotC" Width="6" Height="6" Fill="#FFD166" Visibility="Collapsed" VerticalAlignment="Center" Margin="10,0,4,0"/>
+                                    <TextBlock x:Name="ChartLabelC" Text="总功率" FontSize="9.5" Foreground="{StaticResource SubB}" Visibility="Collapsed" VerticalAlignment="Center"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock x:Name="TxtChartTitle" Text="近 10 分钟走势" FontSize="10.5" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
+                                    <Button x:Name="BtnRange10" Style="{StaticResource ChipBtn}" Content="10分" Height="18" FontSize="9" Padding="6,0" Margin="6,0,0,0" Click="ChartRange_Click" Tag="10"/>
+                                    <Button x:Name="BtnRange30" Style="{StaticResource ChipBtn}" Content="30分" Height="18" FontSize="9" Padding="6,0" Margin="4,0,0,0" Click="ChartRange_Click" Tag="30"/>
+                                    <Button x:Name="BtnRange60" Style="{StaticResource ChipBtn}" Content="1小时" Height="18" FontSize="9" Padding="6,0" Margin="4,0,0,0" Click="ChartRange_Click" Tag="60"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <StackPanel x:Name="ChartTabs" Grid.Row="1" Orientation="Horizontal" Margin="0,5,0,0">
+                                <Button x:Name="BtnChartTemp" Style="{StaticResource ChipBtn}" Content="温度" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="temp"/>
+                                <Button x:Name="BtnChartPower" Style="{StaticResource ChipBtn}" Content="功率" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="power"/>
+                                <Button x:Name="BtnChartNet" Style="{StaticResource ChipBtn}" Content="网络" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="net"/>
+                                <Button x:Name="BtnChartDisk" Style="{StaticResource ChipBtn}" Content="磁盘" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="disk"/>
+                                <Button x:Name="BtnChartMem" Style="{StaticResource ChipBtn}" Content="内存" Height="20" FontSize="9.5" Padding="8,0" Click="ChartTab_Click" Tag="mem"/>
+                            </StackPanel>
+                            <local:HistoryChart x:Name="ChartTemp" Grid.Row="2" Height="92" Margin="0,3,0,0"/>
+                        </Grid>
+                    </Border>
+
+                    <!-- 外设自动识别：名称 / 连接方式 / 电量 -->
+                    <Border x:Name="PeriphCard" Grid.Row="7" Style="{StaticResource CardBorder}" Padding="10,6,10,6" Margin="0,8,0,0" Tag="periph" PreviewMouseRightButtonUp="Card_RightClick">
+                        <StackPanel>
+                            <DockPanel>
+                                <TextBlock x:Name="TxtPeriphSummary" DockPanel.Dock="Right" Text="正在识别外设…" FontSize="9.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center"/>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="外设" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
+                                    <Button x:Name="BtnLowBattery" Style="{StaticResource ChipBtn}" Content="低电量提醒 关" Height="18" FontSize="9" Padding="6,0" Margin="8,0,0,0" Click="CardToggle_Click" Tag="low_battery" ToolTip="外设电量 ≤20% 且未充电时托盘提醒"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <StackPanel x:Name="PeriphList" Margin="0,3,0,0"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 风扇列表（单卡片，卡片内按钮切换风扇） -->
+                    <DockPanel x:Name="FanHeader" Grid.Row="5" Margin="0,0,0,6" Tag="fan" Background="Transparent" PreviewMouseRightButtonUp="Card_RightClick">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="BtnAllAuto" Style="{StaticResource ChipBtn}" Content="全部自动" Height="22" FontSize="10.5" Padding="9,0" Click="BtnAllAuto_Click"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="风扇控制" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
+                            <UniformGrid Columns="3" Width="180" Height="24" Margin="8,0,0,0">
+                                <Button x:Name="BtnPQuiet" Style="{StaticResource ChipBtn}" Content="静音" Height="22" FontSize="10" Padding="0" Margin="2,0" Click="Preset_Click" Tag="quiet" ToolTip="应用静音预设曲线"/>
+                                <Button x:Name="BtnPLow" Style="{StaticResource ChipBtn}" Content="低速" Height="22" FontSize="10" Padding="0" Margin="2,0" Click="Preset_Click" Tag="low" ToolTip="应用低速预设曲线"/>
+                                <Button x:Name="BtnPHigh" Style="{StaticResource ChipBtn}" Content="高速" Height="22" FontSize="10" Padding="0" Margin="2,0" Click="Preset_Click" Tag="high" ToolTip="应用高速预设曲线"/>
+                            </UniformGrid>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <ScrollViewer x:Name="ScrollFans" Grid.Row="6" MaxHeight="560" VerticalAlignment="Stretch" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly" Focusable="False" Tag="fan" Background="Transparent" PreviewMouseRightButtonUp="Card_RightClick">
+                        <StackPanel x:Name="FanList"/>
+                    </ScrollViewer>
+
+                    <TextBlock x:Name="TxtNoFan" Grid.Row="6" VerticalAlignment="Top" Visibility="Collapsed" Text="未检测到可控风扇" FontSize="11.5" Foreground="{StaticResource DimB}" Margin="4,10,0,4" Tag="fan" Background="Transparent" PreviewMouseRightButtonUp="Card_RightClick"/>
+
+                    <!-- 预设已并入“风扇控制”标题行 -->
+
+                    <!-- 电源模式 -->
+                    <Grid x:Name="PowerCard" Grid.Row="9" Margin="0,6,0,0" Tag="power" Background="Transparent" PreviewMouseRightButtonUp="Card_RightClick">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="电源模式" FontSize="10.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center" Margin="3,0,8,0"/>
+                        <UniformGrid Grid.Column="1" Columns="3" Height="30">
+                            <Button x:Name="BtnPowerLow" Style="{StaticResource ChipBtn}" Content="低功耗" Margin="2,2" Click="PowerMode_Click" Tag="low" ToolTip="CPU 上限 30%，适合挂机/下载/低负载"/>
+                            <Button x:Name="BtnPowerRestore" Style="{StaticResource ChipBtn}" Content="平衡" Margin="2,2" Click="PowerMode_Click" Tag="restore" ToolTip="切换到 Windows 默认平衡模式"/>
+                            <Button x:Name="BtnPowerUltimate" Style="{StaticResource ChipBtn}" Content="卓越" Margin="2,2" Click="PowerMode_Click" Tag="ultimate" ToolTip="切换到 Windows 卓越性能模式"/>
+                        </UniformGrid>
+                    </Grid>
+
+                    <!-- 屏幕亮度（DDC/CI，贴近底部操作栏） -->
+                    <Border x:Name="BrightnessCard" Grid.Row="11" Style="{StaticResource CardBorder}" Padding="10,7,10,4" Margin="0,6,0,0" Tag="brightness" PreviewMouseRightButtonUp="Card_RightClick">
                         <StackPanel>
                             <DockPanel>
                                 <TextBlock x:Name="TxtBrightVal" DockPanel.Dock="Right" Text="--%" FontSize="12" FontWeight="SemiBold" Foreground="#FFD166" VerticalAlignment="Center"/>
@@ -309,81 +473,10 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- 近 10 分钟走势（多指标切换） -->
-                    <Border Grid.Row="4" Style="{StaticResource CardBorder}" Padding="10,6,10,4" Margin="0,0,0,8">
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
-                            <DockPanel Grid.Row="0">
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Ellipse x:Name="ChartDotA" Width="6" Height="6" Fill="#57A9FF" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                                    <TextBlock x:Name="ChartLabelA" Text="CPU" FontSize="9.5" Foreground="{StaticResource SubB}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                    <Ellipse x:Name="ChartDotB" Width="6" Height="6" Fill="#3DDC97" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                                    <TextBlock x:Name="ChartLabelB" Text="GPU" FontSize="9.5" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
-                                </StackPanel>
-                                <TextBlock Text="近 10 分钟走势" FontSize="10.5" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
-                            </DockPanel>
-                            <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,5,0,0">
-                                <Button x:Name="BtnChartTemp" Style="{StaticResource ChipBtn}" Content="温度" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="temp"/>
-                                <Button x:Name="BtnChartPower" Style="{StaticResource ChipBtn}" Content="功率" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="power"/>
-                                <Button x:Name="BtnChartNet" Style="{StaticResource ChipBtn}" Content="网络" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="net"/>
-                                <Button x:Name="BtnChartDisk" Style="{StaticResource ChipBtn}" Content="磁盘" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="disk"/>
-                                <Button x:Name="BtnChartMem" Style="{StaticResource ChipBtn}" Content="内存" Height="20" FontSize="9.5" Padding="8,0" Click="ChartTab_Click" Tag="mem"/>
-                            </StackPanel>
-                            <local:HistoryChart x:Name="ChartTemp" Grid.Row="2" Height="92" Margin="0,3,0,0"/>
-                        </Grid>
-                    </Border>
-
-                    <!-- 外设自动识别：名称 / 连接方式 / 电量 -->
-                    <Border x:Name="PeriphCard" Grid.Row="7" Style="{StaticResource CardBorder}" Padding="10,6,10,6" Margin="0,8,0,0">
-                        <StackPanel>
-                            <DockPanel>
-                                <TextBlock x:Name="TxtPeriphSummary" DockPanel.Dock="Right" Text="正在识别外设…" FontSize="9.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center"/>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="外设" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </DockPanel>
-                            <StackPanel x:Name="PeriphList" Margin="0,3,0,0"/>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- 风扇列表（单卡片，卡片内按钮切换风扇） -->
-                    <DockPanel Grid.Row="5" Margin="0,0,0,6">
-                        <Button x:Name="BtnAllAuto" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="全部自动" Height="22" FontSize="10.5" Padding="9,0" Click="BtnAllAuto_Click"/>
-                        <Button x:Name="BtnShowHiddenFan" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="显示隐藏" Height="22" FontSize="10.5" Padding="9,0" Margin="0,0,6,0" Click="BtnShowHiddenFan_Click" ToolTip="显示右键隐藏的风扇按钮"/>
-                        <TextBlock Text="风扇控制" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
-                    </DockPanel>
-
-                    <ScrollViewer x:Name="ScrollFans" Grid.Row="6" MaxHeight="560" VerticalAlignment="Stretch" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly" Focusable="False">
-                        <StackPanel x:Name="FanList"/>
-                    </ScrollViewer>
-
-                    <TextBlock x:Name="TxtNoFan" Grid.Row="6" VerticalAlignment="Top" Visibility="Collapsed" Text="未检测到可控风扇" FontSize="11.5" Foreground="{StaticResource DimB}" Margin="4,10,0,4"/>
-
-                    <!-- 预设 -->
-                    <Grid Grid.Row="8" Margin="0,6,0,0">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="一键预设" FontSize="10.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center" Margin="3,0,8,0"/>
-                        <UniformGrid Grid.Column="1" Columns="4" Height="30">
-                            <Button x:Name="BtnPQuiet" Style="{StaticResource ChipBtn}" Content="静音" Margin="2,2" Click="Preset_Click" Tag="quiet"/>
-                            <Button x:Name="BtnPBalanced" Style="{StaticResource ChipBtn}" Content="均衡" Margin="2,2" Click="Preset_Click" Tag="balanced"/>
-                            <Button x:Name="BtnPPerf" Style="{StaticResource ChipBtn}" Content="性能" Margin="2,2" Click="Preset_Click" Tag="performance"/>
-                            <Button x:Name="BtnPFull" Style="{StaticResource ChipBtn}" Content="全速" Margin="2,2" Click="Preset_Click" Tag="full"/>
-                        </UniformGrid>
-                    </Grid>
-
                     <!-- 底栏 -->
-                    <DockPanel Grid.Row="9" Margin="0,8,0,0">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                            <Button x:Name="BtnSettings" Style="{StaticResource ChipBtn}" Content="设置" Height="26" Click="BtnSettings_Click"/>
-                            <Button x:Name="BtnExit" Style="{StaticResource ChipBtn}" Content="退出" Height="26" Margin="6,0,0,0" Click="BtnExit_Click"/>
-                        </StackPanel>
+                    <DockPanel Grid.Row="12" Margin="0,8,0,0">
+                        <Button x:Name="BtnSettings" DockPanel.Dock="Left" Style="{StaticResource ChipBtn}" Content="设置" Height="26" Margin="0,0,10,0" Click="BtnSettings_Click"/>
+                        <Button x:Name="BtnExit" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="退出" Height="26" Margin="6,0,0,0" Click="BtnExit_Click"/>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Ellipse x:Name="StatusDot" Width="6" Height="6" Fill="#3DDC97" VerticalAlignment="Center" Margin="2,0,6,0"/>
                             <TextBlock x:Name="TxtStatus" Text="初始化…" FontSize="10.5" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
@@ -400,6 +493,23 @@
                         </Grid.RowDefinitions>
                         <ScrollViewer x:Name="ScrollSettings" Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Stretch" PanningMode="VerticalOnly" Focusable="False">
                     <StackPanel>
+                        <Border Style="{StaticResource CardBorder}" Padding="12,8,12,6" Margin="0,0,0,10">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,7">
+                                    <TextBlock DockPanel.Dock="Right" Text="点击开关主面板卡片" FontSize="9.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center"/>
+                                    <TextBlock Text="卡片管理" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <WrapPanel>
+                                    <Button x:Name="CardTemp" Style="{StaticResource ChipBtn}" Content="温度 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="temp"/>
+                                    <Button x:Name="CardChart" Style="{StaticResource ChipBtn}" Content="走势 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="chart"/>
+                                    <Button x:Name="CardFan" Style="{StaticResource ChipBtn}" Content="风扇曲线 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="fan"/>
+                                    <Button x:Name="CardPeriph" Style="{StaticResource ChipBtn}" Content="外设 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="periph"/>
+                                    <Button x:Name="CardPower" Style="{StaticResource ChipBtn}" Content="电源模式 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="power"/>
+                                    <Button x:Name="CardGpuPower" Style="{StaticResource ChipBtn}" Content="显卡功耗 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="gpu_power"/>
+                                    <Button x:Name="CardBrightness" Style="{StaticResource ChipBtn}" Content="屏幕亮度 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="brightness"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
                         <Border Style="{StaticResource CardBorder}" Padding="12,4">
                             <StackPanel>
                                 <DockPanel Height="38">
@@ -409,23 +519,10 @@
                                     </StackPanel>
                                 </DockPanel>
                                 <Border Height="1" Background="{StaticResource LineB}"/>
-                                <DockPanel Height="38">
-                                    <Button x:Name="SetDblClickStrip" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="关" Click="SetDblClickStrip_Click"/>
-                                    <TextBlock Text="双击数据板打开主页面" FontSize="12" VerticalAlignment="Center"/>
-                                </DockPanel>
-                                <Border Height="1" Background="{StaticResource LineB}"/>
-                                <DockPanel Height="42">
-                                    <Button x:Name="SetPeriph" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="开" Click="SetPeriph_Click"/>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="显示外设卡片" FontSize="12"/>
-                                        <TextBlock Text="关闭后主面板隐藏外设区域；行尾图标可自定义名称/类型/连接" FontSize="9.5" Foreground="{StaticResource DimB}"/>
-                                    </StackPanel>
-                                </DockPanel>
-                                <Border Height="1" Background="{StaticResource LineB}"/>
                                 <DockPanel Height="42">
                                     <Button x:Name="SetFullDash" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="关" Click="SetFullDash_Click"/>
                                     <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="全屏悬浮数据看板" FontSize="12"/>
+                                        <TextBlock Text="顶部悬浮数据看板" FontSize="12"/>
                                         <TextBlock Text="屏幕顶部居中贴顶显示，含 FPS / 1% Low，游戏内可用" FontSize="9.5" Foreground="{StaticResource DimB}"/>
                                     </StackPanel>
                                 </DockPanel>
@@ -433,38 +530,22 @@
                                 <StackPanel x:Name="DashOpacityPanel" Margin="0,5,0,4">
                                     <DockPanel>
                                         <TextBlock x:Name="TxtDashOpacity" DockPanel.Dock="Right" Text="86%" FontSize="11.5" Foreground="{StaticResource AccentB}"/>
-                                        <TextBlock Text="悬浮看板透明度" FontSize="12"/>
+                                        <TextBlock Text="顶部看板透明度" FontSize="12"/>
                                     </DockPanel>
                                     <local:PwmSlider x:Name="SlDashOpacity" Height="26" Min="20" Max="100" Value="86" Margin="0,2,0,0"/>
+                                    <DockPanel Height="32" Margin="0,2,0,0">
+                                        <Button x:Name="SetDashClickThrough" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="开" Click="SetDashClickThrough_Click" ToolTip="开启后鼠标点击穿透看板，不遮挡下方窗口"/>
+                                        <TextBlock Text="鼠标穿透" FontSize="12" VerticalAlignment="Center"/>
+                                    </DockPanel>
                                 </StackPanel>
                                 <Border Height="1" Background="{StaticResource LineB}"/>
                                 <DockPanel Height="42">
                                     <Button x:Name="SetStrip" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="开" Click="SetStrip_Click"/>
                                     <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="嵌入任务栏右侧（两行：CPU/GPU + 网速 + 读写）" FontSize="12"/>
-                                        <TextBlock Text="悬停展开；双击打开需开启；空间不足时自动收缩或隐藏" FontSize="9.5" Foreground="{StaticResource DimB}"/>
+                                        <TextBlock Text="任务栏看板" FontSize="12"/>
+                                        <TextBlock Text="任务栏右侧两行：CPU/GPU + 网速 + 读写；空间不足自动收缩" FontSize="9.5" Foreground="{StaticResource DimB}"/>
                                     </StackPanel>
                                 </DockPanel>
-                                <Border Height="1" Background="{StaticResource LineB}"/>
-                                <DockPanel Height="38">
-                                    <Button x:Name="SetAlarm" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="开" Click="SetAlarm_Click"/>
-                                    <TextBlock Text="高温保护（超过阈值自动全速并提醒）" FontSize="12" VerticalAlignment="Center"/>
-                                </DockPanel>
-                                <Border Height="1" Background="{StaticResource LineB}"/>
-                                <StackPanel Margin="0,6,0,4">
-                                    <DockPanel>
-                                        <TextBlock x:Name="TxtCpuLimit" DockPanel.Dock="Right" Text="92℃" FontSize="11.5" Foreground="{StaticResource AccentB}"/>
-                                        <TextBlock Text="CPU 保护阈值" FontSize="12"/>
-                                    </DockPanel>
-                                    <local:PwmSlider x:Name="SlCpuLimit" Height="26" Min="70" Max="100" Value="92" Margin="0,2,0,0"/>
-                                </StackPanel>
-                                <StackPanel Margin="0,2,0,4">
-                                    <DockPanel>
-                                        <TextBlock x:Name="TxtGpuLimit" DockPanel.Dock="Right" Text="85℃" FontSize="11.5" Foreground="{StaticResource AccentB}"/>
-                                        <TextBlock Text="显卡保护阈值" FontSize="12"/>
-                                    </DockPanel>
-                                    <local:PwmSlider x:Name="SlGpuLimit" Height="26" Min="60" Max="98" Value="85" Margin="0,2,0,0"/>
-                                </StackPanel>
                                 <Border Height="1" Background="{StaticResource LineB}"/>
                                 <DockPanel Height="40">
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -477,16 +558,6 @@
                                 </DockPanel>
                                 <Border Height="1" Background="{StaticResource LineB}"/>
                                 <DockPanel Height="38">
-                                    <Button x:Name="SetCsv" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="关" Click="SetCsv_Click"/>
-                                    <TextBlock Text="记录传感器日志（CSV）" FontSize="12" VerticalAlignment="Center"/>
-                                </DockPanel>
-                                <Border Height="1" Background="{StaticResource LineB}"/>
-                                <DockPanel Height="38">
-                                    <Button x:Name="SetAutoStart" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="关" Click="SetAutoStart_Click"/>
-                                    <TextBlock Text="开机自启（登录后后台启动）" FontSize="12" VerticalAlignment="Center"/>
-                                </DockPanel>
-                                <Border Height="1" Background="{StaticResource LineB}"/>
-                                <DockPanel Height="38">
                                     <Button x:Name="SetTrayPromote" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="开" Click="SetTrayPromote_Click"/>
                                     <TextBlock Text="Win11 任务栏托盘图标常显" FontSize="12" VerticalAlignment="Center"/>
                                 </DockPanel>
@@ -494,45 +565,54 @@
                                 <StackPanel Margin="0,8,0,4">
                                     <DockPanel Margin="0,0,0,4">
                                         <TextBlock x:Name="TxtTaskbarItemHint" DockPanel.Dock="Right" Text="右侧实时数值（点选开关）" FontSize="9.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center"/>
-                                        <TextBlock Text="任务栏展示条内容" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="任务栏看板内容" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                     </DockPanel>
                                     <StackPanel x:Name="TaskbarItemPanel"/>
                                 </StackPanel>
                             </StackPanel>
                         </Border>
 
-                        <TextBlock x:Name="TxtCsvPath" FontSize="10" Foreground="{StaticResource DimB}" Margin="4,6,0,0" TextTrimming="CharacterEllipsis"/>
                         <TextBlock x:Name="TxtHwInfo" FontSize="10" Foreground="{StaticResource DimB}" Margin="4,2,0,0" TextTrimming="CharacterEllipsis"/>
 
-                        <!-- 软件更新 -->
-                        <Border Style="{StaticResource CardBorder}" Padding="12,9" Margin="0,10,0,2">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Border Width="26" Height="26" CornerRadius="8" Background="#1A2A40" VerticalAlignment="Center" Margin="0,0,9,0">
+                        <!-- 应用更新 -->
+                        <Border Style="{StaticResource CardBorder}" Padding="12,10" Margin="0,10,0,2">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Width="26" Height="26" CornerRadius="8" Background="#1A2A40" VerticalAlignment="Center" Margin="0,0,9,0">
                                         <TextBlock Text="&#xE896;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="#57A9FF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="软件更新" FontSize="12" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="TxtUpdateStatus" Text="启动时自动检查更新" FontSize="9.5" Foreground="{StaticResource DimB}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" MaxWidth="268"/>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="应用更新" FontSize="12" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="TxtUpdateStatus" Text="启动时自动检查更新" FontSize="9.5" Foreground="{StaticResource DimB}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
-                                </StackPanel>
-                                <TextBlock x:Name="TxtDownloadCount" Grid.Column="1" Text="下载 -- 次" FontSize="10" Foreground="{StaticResource SubB}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                <Button x:Name="BtnCheckUpdate" Grid.Column="2" Style="{StaticResource ChipBtn}" Content="检查更新" Height="28" Padding="12,0" VerticalAlignment="Center" Click="BtnCheckUpdate_Click"/>
-                            </Grid>
+                                    <TextBlock x:Name="TxtDownloadCount" Grid.Column="2" Text="" Visibility="Collapsed" FontSize="10" Foreground="{StaticResource SubB}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                </Grid>
+                                <Border x:Name="UpdateProgressTrack" Margin="0,9,0,0" Height="4" CornerRadius="2" Background="#1B2635" Visibility="Collapsed">
+                                    <Border x:Name="UpdateProgressFill" Width="0" Height="4" CornerRadius="2" Background="#57A9FF" HorizontalAlignment="Left"/>
+                                </Border>
+                                <Grid Margin="0,9,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="TxtUpdateDetail" Grid.Column="0" Text="当前 v1.0.2" FontSize="9.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0"/>
+                                    <Button x:Name="BtnUpdateNotes" Grid.Column="1" Style="{StaticResource ChipBtn}" Content="更新内容" Height="28" Padding="12,0" Margin="0,0,8,0" VerticalAlignment="Center" Click="BtnUpdateNotes_Click"/>
+                                    <Button x:Name="BtnUpdateAction" Grid.Column="2" Style="{StaticResource UpdatePrimaryBtn}" Content="检查更新" Height="28" Padding="14,0" VerticalAlignment="Center" Click="BtnUpdateAction_Click"/>
+                                </Grid>
+                            </StackPanel>
                         </Border>
                     </StackPanel>
                     </ScrollViewer>
                         <DockPanel Grid.Row="1" Margin="0,8,0,0" LastChildFill="False">
-                            <Button x:Name="BtnSetAllAuto" DockPanel.Dock="Left" Style="{StaticResource ChipBtn}" Content="恢复全部自动" Height="26" Click="BtnAllAuto_Click"/>
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
-                                <Button x:Name="BtnSetBack" Style="{StaticResource ChipBtn}" Content="返回" Height="26" Click="BtnSetBack_Click"/>
-                                <Button x:Name="BtnSetExit" Style="{StaticResource ChipBtn}" Content="退出" Height="26" Margin="6,0,0,0" Click="BtnExit_Click"/>
-                            </StackPanel>
+                            <Button x:Name="BtnSetBack" DockPanel.Dock="Left" Style="{StaticResource ChipBtn}" Content="返回" Height="26" Margin="0,0,8,0" Click="BtnSetBack_Click"/>
+                            <Button x:Name="BtnSetAutoStart" DockPanel.Dock="Left" Style="{StaticResource ChipBtn}" Content="开机自启 关" Height="26" Padding="10,0" Click="SetAutoStart_Click" ToolTip="开机后自动在后台启动 HubSMX"/>
+                            <Button x:Name="BtnSetExit" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="退出" Height="26" Click="BtnExit_Click"/>
                         </DockPanel>
                     </Grid>
                 </Border>

@@ -158,6 +158,21 @@ public sealed class PeripheralService : IDisposable
         "gpw", "g pro", "viper", "orochi", "deathadder", "airpods", "sony", "bose", "sennheiser"
     };
 
+    // 罗技 HID 产品名常带一长串营销后缀（G913 WIRELESS RGB MECHANICAL GAMING KEYBOARD），
+    // 界面显示只保留型号部分，和装了 G HUB 的机器保持一致。
+    private static string ShortenLogitechName(string name)
+    {
+        string n = (name ?? "").Trim();
+        if (n.Length == 0) return n;
+        string u = n.ToUpperInvariant();
+        foreach (var suffix in new[] { " WIRELESS", " LIGHTSPEED", " GAMING KEYBOARD", " GAMING MOUSE", " MECHANICAL" })
+        {
+            int cut = u.IndexOf(suffix, StringComparison.Ordinal);
+            if (cut > 0) { n = n.Substring(0, cut).Trim(); break; }
+        }
+        return n;
+    }
+
     private static bool IsGenericName(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return true;
@@ -426,6 +441,8 @@ public sealed class PeripheralService : IDisposable
         // 音频端点 InstanceId 中 {0.0.1.xxx} 为采集设备（麦克风），{0.0.0.xxx} 为播放设备；
         // 再结合名称识别 USB 麦克风（如 Razer Seiren 等名称不含 Microphone 的设备）。
         bool isMicName = Regex.IsMatch(s, @"microphone|麦克风|话筒|seiren|\bmic\b");
+        // Bose 大鲨/小鲨等真无线耳机常被用户改名（如 XU大鲨），名称里没有“耳机”字样，按型号别名识别为音频。
+        if (Regex.IsMatch(s, @"bose|大鲨|小鲨|quietcomfort|soundsport|soundlink")) return "音频";
         bool isCaptureEndpoint = cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase) &&
                                  (n.Instance ?? "").IndexOf("{0.0.1", StringComparison.OrdinalIgnoreCase) >= 0;
         if (isMicName || isCaptureEndpoint) return "麦克风";
@@ -531,6 +548,23 @@ public sealed class PeripheralService : IDisposable
     private static List<PnpNode> EnumeratePnp()
     {
         var list = new List<PnpNode>();
+        // 部分机器没装罗技 G HUB 等驱动套件时，Windows 设备管理器只给出
+        // “HID Keyboard Device / USB Composite Device” 这类通用名称；
+        // 但 HID 设备描述符里仍带有真实产品名（如 G913 ...）。按 VID/PID 建索引做兜底。
+        var hidProductNames = new Dictionary<(int, int), string>();
+        try
+        {
+            foreach (var d in DeviceList.Local.GetHidDevices())
+            {
+                if (d.VendorID != 0x046D || d.ProductID == 0) continue;
+                string pn = "";
+                try { pn = d.GetProductName() ?? ""; } catch { }
+                pn = ShortenLogitechName(CleanName(pn));
+                if (string.IsNullOrWhiteSpace(pn) || IsGenericName(pn)) continue;
+                hidProductNames.TryAdd(((int)d.VendorID, (int)d.ProductID), pn);
+            }
+        }
+        catch { }
         IntPtr set = SetupDiGetClassDevs(IntPtr.Zero, null, IntPtr.Zero, 0x00000002 | 0x00000004);
         if (set == IntPtr.Zero || set == new IntPtr(-1)) return list;
         try
@@ -564,12 +598,19 @@ public sealed class PeripheralService : IDisposable
                 string rawName = !string.IsNullOrWhiteSpace(friendly) ? friendly : desc;
                 if (string.IsNullOrWhiteSpace(rawName)) continue;
 
+                ParseVidPid(hwid + " " + instance, out int vid, out int pid);
+
                 // 先清理协议后缀/括号里的型号，再判断是不是通用名称；
                 // 否则像 “Headset (WH-1000XM5 Hands-Free AG Audio)” 会因为包含 Hands-Free 被误过滤。
-                string name = CleanName(rawName, cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase));
+                bool audioEp = cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase);
+                string name = CleanName(rawName, audioEp);
+                if ((string.IsNullOrWhiteSpace(name) || IsGenericName(name)) &&
+                    hidProductNames.TryGetValue((vid, pid), out string productName))
+                {
+                    rawName = productName;
+                    name = CleanName(rawName, audioEp);
+                }
                 if (string.IsNullOrWhiteSpace(name) || IsGenericName(name)) continue;
-
-                ParseVidPid(hwid + " " + instance, out int vid, out int pid);
 
                 list.Add(new PnpNode
                 {

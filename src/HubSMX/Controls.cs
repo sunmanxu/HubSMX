@@ -23,6 +23,7 @@ public static class UiPalette
     public static readonly SolidColorBrush Ok = Frozen("#3DDC97");
     public static readonly SolidColorBrush OkSoft = Frozen("#153A30");
     public static readonly SolidColorBrush Warn = Frozen("#FFB454");
+    public static readonly SolidColorBrush Power = Frozen("#FFD166");
     public static readonly SolidColorBrush Purple = Frozen("#B48CFF");
     public static readonly SolidColorBrush Hot = Frozen("#FF5C5C");
     public static readonly SolidColorBrush HotSoft = Frozen("#40191B");
@@ -83,6 +84,7 @@ public sealed class HistoryChart : FrameworkElement
 {
     private double[] _a = Array.Empty<double>();
     private double[] _b = Array.Empty<double>();
+    private double[] _c = Array.Empty<double>();
 
     /// <summary>true 时自动按数据最大值取整刻度；false 使用 MinY/MaxY。</summary>
     public bool AutoScale { get; set; }
@@ -93,14 +95,19 @@ public sealed class HistoryChart : FrameworkElement
     /// <summary>温度图固定 40/70/100 三档刻度；其它图按 0/中点/最大三档。</summary>
     public bool TempTicks { get; set; }
     public bool ShowB { get; set; } = true;
+    public bool ShowC { get; set; }
     public string Unit { get; set; } = "℃";
     public Func<double, string> TickFormatter { get; set; }
     public Brush ColorA { get; set; } = UiPalette.Accent;
     public Brush ColorB { get; set; } = UiPalette.Ok;
+    public Brush ColorC { get; set; } = UiPalette.Power;
     public int Capacity { get; set; } = 400;
-    /// <summary>悬停提示里的两条曲线名称和数值格式化。</summary>
+    /// <summary>横轴显示的总时长（分钟），用于刻度与悬停时间换算。</summary>
+    public int Minutes { get; set; } = 10;
+    /// <summary>悬停提示里的曲线名称和数值格式化。</summary>
     public string LabelA { get; set; } = "A";
     public string LabelB { get; set; } = "B";
+    public string LabelC { get; set; } = "C";
     public string HoverProcessA { get; set; }
     public string HoverProcessB { get; set; }
     public Func<double, string> ValueFormatter { get; set; }
@@ -111,10 +118,11 @@ public sealed class HistoryChart : FrameworkElement
         ClipToBounds = true;
     }
 
-    public void Set(double[] a, double[] b)
+    public void Set(double[] a, double[] b, double[] c = null)
     {
         _a = a ?? Array.Empty<double>();
         _b = b ?? Array.Empty<double>();
+        _c = c ?? Array.Empty<double>();
         InvalidateVisual();
     }
 
@@ -179,6 +187,7 @@ public sealed class HistoryChart : FrameworkElement
             double rawMax = 0;
             foreach (var v in _a) if (v > rawMax) rawMax = v;
             if (ShowB) foreach (var v in _b) if (v > rawMax) rawMax = v;
+            if (ShowC) foreach (var v in _c) if (v > rawMax) rawMax = v;
             if (AutoStep > 0)
                 max = Math.Max(AutoStep, Math.Ceiling(rawMax / AutoStep) * AutoStep);
             else
@@ -216,21 +225,24 @@ public sealed class HistoryChart : FrameworkElement
             }
         }
 
-        // 横轴：每分钟一个刻度（10 分钟前 → 现在）
+        // 横轴：按所选时长等距刻度（N 分钟前 → 现在）
         var tickPen = new Pen(UiPalette.Frozen("#33455E"), 1);
         tickPen.Freeze();
         double axisY = padT + ph;
-        for (int m = 0; m <= 10; m++)
+        int mins = Minutes <= 10 ? 10 : Minutes <= 30 ? 30 : 60;
+        int tickStep = mins <= 10 ? 1 : mins <= 30 ? 5 : 10;
+        int tickCount = mins / tickStep;
+        for (int i = 0; i <= tickCount; i++)
         {
-            double tx = padL + pw * m / 10.0;
+            double tx = padL + pw * i / (double)tickCount;
             dc.DrawLine(tickPen, new Point(tx, axisY), new Point(tx, axisY + 3));
         }
-        var ftL = Ft("10", 8.5, UiPalette.Dim);
+        var ftL = Ft($"{mins}", 8.5, UiPalette.Dim);
         dc.DrawText(ftL, new Point(padL, h - ftL.Height - 1));
-        for (int m = 1; m < 10; m++)
+        for (int i = 1; i < tickCount; i++)
         {
-            double tx = padL + pw * m / 10.0;
-            var ftm = Ft($"{10 - m}", 8.5, UiPalette.Dim);
+            double tx = padL + pw * i / (double)tickCount;
+            var ftm = Ft($"{mins - i * tickStep}", 8.5, UiPalette.Dim);
             dc.DrawText(ftm, new Point(tx - ftm.Width / 2, h - ftm.Height - 1));
         }
         var ftR = Ft("现在", 8.5, UiPalette.Dim);
@@ -266,6 +278,7 @@ public sealed class HistoryChart : FrameworkElement
 
         DrawSeries(_a, ColorA);
         if (ShowB) DrawSeries(_b, ColorB);
+        if (ShowC) DrawSeries(_c, ColorC);
 
         // 鼠标悬停：显示对应时刻的读数
         if (!double.IsNaN(_hoverX) && _hoverX >= padL && _hoverX <= padL + pw)
@@ -282,7 +295,8 @@ public sealed class HistoryChart : FrameworkElement
                     int i = Math.Clamp((int)Math.Round((_hoverX - xBase) / stepX), 0, n - 1);
                     int src = start + i;
                     double hx = xBase + i * stepX;
-                    double va = Math.Clamp(_a[Math.Min(src, _a.Length - 1)], min, max);
+                    double rawA = _a[Math.Min(src, _a.Length - 1)];
+                    double va = Math.Clamp(rawA, min, max);
                     double ya = padT + ph - ph * (va - min) / (max - min);
 
                     var hoverPen = new Pen(UiPalette.Sub, 1) { DashStyle = new DashStyle(new double[] { 3, 3 }, 0) };
@@ -290,26 +304,40 @@ public sealed class HistoryChart : FrameworkElement
                     dc.DrawLine(hoverPen, new Point(hx, padT), new Point(hx, padT + ph));
                     dc.DrawEllipse(ColorA, null, new Point(hx, ya), 2.4, 2.4);
                     double? vb = null, yb = null;
+                    double rawB = 0;
                     if (ShowB && _b.Length > 0)
                     {
-                        vb = Math.Clamp(_b[Math.Min(src, _b.Length - 1)], min, max);
+                        rawB = _b[Math.Min(src, _b.Length - 1)];
+                        vb = Math.Clamp(rawB, min, max);
                         yb = padT + ph - ph * (vb.Value - min) / (max - min);
                         dc.DrawEllipse(ColorB, null, new Point(hx, yb.Value), 2.4, 2.4);
                     }
+                    double? vc = null, yc = null;
+                    double rawC = 0;
+                    if (ShowC && _c.Length > 0)
+                    {
+                        rawC = _c[Math.Min(src, _c.Length - 1)];
+                        vc = Math.Clamp(rawC, min, max);
+                        yc = padT + ph - ph * (vc.Value - min) / (max - min);
+                        dc.DrawEllipse(ColorC, null, new Point(hx, yc.Value), 2.4, 2.4);
+                    }
 
-                    double sec = (n - 1 - i) * 600.0 / Math.Max(1, Capacity - 1);
+                    double sec = (n - 1 - i) * (mins * 60.0) / Math.Max(1, Capacity - 1);
                     string time = sec < 2 ? "现在" : sec < 60 ? $"{sec:0}秒前" : $"{(int)(sec / 60)}分{(int)(sec % 60):00}秒前";
                     var fTime = Ft(time, 8.5, UiPalette.Sub);
                     var fA = Ft($"{LabelA} {(ValueFormatter != null ? ValueFormatter(_a[Math.Min(src, _a.Length - 1)]) : $"{_a[Math.Min(src, _a.Length - 1)]:0.#}{Unit}")}", 9.5, ColorA);
                     FormattedText fB = null;
                     if (vb.HasValue)
                         fB = Ft($"{LabelB} {(ValueFormatter != null ? ValueFormatter(vb.Value) : $"{vb.Value:0.#}{Unit}")}", 9.5, ColorB);
+                    FormattedText fC = null;
+                    if (vc.HasValue)
+                        fC = Ft($"{LabelC} {(ValueFormatter != null ? ValueFormatter(rawC) : $"{rawC:0.#}{Unit}")}", 9.5, ColorC);
                     var extras = new List<FormattedText>();
                     if (!string.IsNullOrWhiteSpace(HoverProcessA)) extras.Add(Ft(HoverProcessA, 8.5, UiPalette.Sub));
                     if (!string.IsNullOrWhiteSpace(HoverProcessB)) extras.Add(Ft(HoverProcessB, 8.5, UiPalette.Sub));
-                    double boxW = Math.Max(fTime.Width, Math.Max(fA.Width, fB != null ? fB.Width : 0)) + 14;
+                    double boxW = Math.Max(fTime.Width, Math.Max(fA.Width, Math.Max(fB != null ? fB.Width : 0, fC != null ? fC.Width : 0))) + 14;
                     foreach (var e in extras) boxW = Math.Max(boxW, e.Width + 14);
-                    double boxH = fTime.Height + fA.Height + (fB != null ? fB.Height : 0) + 11;
+                    double boxH = fTime.Height + fA.Height + (fB != null ? fB.Height : 0) + (fC != null ? fC.Height : 0) + 11;
                     foreach (var e in extras) boxH += e.Height + 1;
                     double bx = hx + 8;
                     if (bx + boxW > w - 3) bx = hx - 8 - boxW;
@@ -322,6 +350,7 @@ public sealed class HistoryChart : FrameworkElement
                     dc.DrawRoundedRectangle(bgBrush, borderPen, new Rect(bx, by, boxW, boxH), 5, 5);
                     double tx = bx + 7, ty = by + 4;
                     dc.DrawText(fTime, new Point(tx, ty)); ty += fTime.Height + 1;
+                    if (fC != null) { dc.DrawText(fC, new Point(tx, ty)); ty += fC.Height + 1; }
                     dc.DrawText(fA, new Point(tx, ty)); ty += fA.Height + 1;
                     if (fB != null) { dc.DrawText(fB, new Point(tx, ty)); ty += fB.Height + 1; }
                     foreach (var e in extras) { dc.DrawText(e, new Point(tx, ty)); ty += e.Height + 1; }
@@ -334,7 +363,8 @@ public sealed class HistoryChart : FrameworkElement
 public sealed class Sparkline : FrameworkElement
 {
     private double[] _values = Array.Empty<double>();
-    public Brush Stroke { get; set; } = UiPalette.Accent;
+    private Brush _stroke = UiPalette.Accent;
+    public Brush Stroke { get => _stroke; set { if (!ReferenceEquals(_stroke, value)) { _stroke = value; InvalidateVisual(); } } }
     public Brush Fill { get; set; }
     public double? FixedMin { get; set; }
     public double? FixedMax { get; set; }
@@ -342,8 +372,15 @@ public sealed class Sparkline : FrameworkElement
 
     public void Set(double[] values)
     {
-        _values = values ?? Array.Empty<double>();
-        InvalidateVisual();
+        var next = values ?? Array.Empty<double>();
+        bool same = next.Length == _values.Length;
+        if (same)
+        {
+            for (int i = 0; i < next.Length; i++)
+                if (next[i] != _values[i]) { same = false; break; }
+        }
+        _values = next;
+        if (!same) InvalidateVisual();
     }
 
     protected override void OnRender(DrawingContext dc)
