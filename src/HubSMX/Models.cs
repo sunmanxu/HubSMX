@@ -80,6 +80,8 @@ public sealed class AppConfig
     public int HoverDelayMs { get; set; } = 160;
     public int PollMs { get; set; } = 1500;
     public int ChartMinutes { get; set; } = 10;
+    /// <summary>走势图上次选中的指标标签：temp/power/net/disk/mem。</summary>
+    public string ChartMode { get; set; } = "temp";
         public bool Expanded { get; set; } = false;
     public bool Pinned { get; set; } = false;
     public bool TrayPromoted { get; set; } = false;

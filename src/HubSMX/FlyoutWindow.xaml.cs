@@ -231,6 +231,7 @@ public partial class FlyoutWindow : Window
         _chartRangeButtons[30] = BtnRange30;
         _chartRangeButtons[60] = BtnRange60;
         _chartMinutes = NormalizeChartMinutes(_cfg.ChartMinutes);
+        _chartMode = NormalizeChartMode(_cfg.ChartMode);
         ApplyChartRangeUi();
         UpdateChartTabs();
         InitSettingsUi();
@@ -1236,7 +1237,14 @@ public partial class FlyoutWindow : Window
     {
         if (sender is Button b && b.Tag is string tag)
         {
-            _chartMode = tag;
+            string mode = NormalizeChartMode(tag);
+            if (mode == _chartMode) return;
+            _chartMode = mode;
+            if (_cfg.ChartMode != mode)
+            {
+                _cfg.ChartMode = mode;
+                _save();
+            }
             UpdateChartTabs();
             UpdateChart(_svc.Latest);
         }
@@ -1268,6 +1276,18 @@ public partial class FlyoutWindow : Window
     }
 
     private static int NormalizeChartMinutes(int m) => m == 30 ? 30 : m == 60 ? 60 : 10;
+
+    private static string NormalizeChartMode(string mode)
+    {
+        switch ((mode ?? "").Trim().ToLowerInvariant())
+        {
+            case "power": return "power";
+            case "net": return "net";
+            case "disk": return "disk";
+            case "mem": return "mem";
+            default: return "temp";
+        }
+    }
 
     /// <summary>总功率趋势 = CPU 功率 + GPU 功率（两路不等长时按尾部对齐）。</summary>
     private static double[] CombinePowerTrend(double[] cpu, double[] gpu)
