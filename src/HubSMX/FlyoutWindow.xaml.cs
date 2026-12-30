@@ -98,9 +98,13 @@ public partial class FlyoutWindow : Window
     private ClickOutsideDismiss _hiddenTipDismiss;
     private DispatcherTimer _hiddenTipTimer;
     private string _periphUiSig = "";
+    private bool _periphEditMode;
+    private bool _periphRefreshing;
     private static readonly Brush PeriphSubBrush = UiPalette.Frozen("#8795A8");
     private static readonly Brush PeriphDimBrush = UiPalette.Frozen("#5D6B7E");
     private static readonly Brush PeriphNameBrush = UiPalette.Frozen("#E9EEF6");
+    private static readonly Brush PeriphEditRowBrush = UiPalette.Frozen("#172536");
+    private static readonly Brush PeriphEditHoverBrush = UiPalette.Frozen("#213A55");
     private static readonly Brush PeriphConn2gBrush = UiPalette.Frozen("#57A9FF");
     private static readonly Brush PeriphConnBtBrush = UiPalette.Frozen("#4FC3F7");
     private static readonly Brush PeriphConnWirelessBrush = UiPalette.Frozen("#3DDC97");
@@ -3338,8 +3342,9 @@ private static string FanTabLabel(ChannelView v)
         try { p = _periph.Current; } catch { return; }
         if (p == null) return;
 
+        ApplyPeripheralEditUi();
         _cfg.PeripheralOverrides ??= new();
-        string sig = p.Summary + "|" + string.Join("|", (p.Devices ?? new List<PeripheralInfo>()).Select(d =>
+        string sig = (_periphEditMode ? "edit|" : "view|") + p.Summary + "|" + string.Join("|", (p.Devices ?? new List<PeripheralInfo>()).Select(d =>
         {
             PeripheralOverride ov = null;
             if (!string.IsNullOrEmpty(d.Key)) _cfg.PeripheralOverrides.TryGetValue(d.Key, out ov);
@@ -3348,7 +3353,8 @@ private static string FanTabLabel(ChannelView v)
         if (!force && sig == _periphUiSig) return;
         _periphUiSig = sig;
 
-        if (TxtPeriphSummary.Text != p.Summary) TxtPeriphSummary.Text = p.Summary;
+        string summaryText = _periphEditMode ? "点击要编辑的外设" : p.Summary;
+        if (TxtPeriphSummary.Text != summaryText) TxtPeriphSummary.Text = summaryText;
         PeriphList.Children.Clear();
         if (p.Devices == null || p.Devices.Count == 0) return;
 
@@ -3371,12 +3377,13 @@ private static string FanTabLabel(ChannelView v)
 
             string tip = $"{dispName} · {dispKind} · {dispConn} · {d.BatteryText}";
             if (customized) tip += $"\n自动识别：{d.Name} · {d.Kind} · {d.Connection}";
-            var row = new Grid { Height = 24, ToolTip = tip };
+            if (_periphEditMode) tip = "点击编辑 " + tip;
+            else tip += "\n点右上角编辑按钮可修改名称 / 类型 / 连接方式";
+            var row = new Grid { Height = 24 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(52) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(74) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
 
             var kindPanel = new StackPanel
             {
@@ -3444,35 +3451,96 @@ private static string FanTabLabel(ChannelView v)
             Grid.SetColumn(bat, 3);
             row.Children.Add(bat);
 
-            var edit = new Button
+            var rowBorder = new Border
             {
-                Content = "\uE70F",
-                Style = (Style)FindResource("IconBtn"),
-                Width = 22,
-                Height = 22,
-                FontSize = 10,
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                Tag = d,
-                ToolTip = "编辑外设（名称 / 类型 / 连接方式）"
+                Child = row,
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(4, 0, 4, 0),
+                Background = _periphEditMode ? PeriphEditRowBrush : Brushes.Transparent,
+                Cursor = _periphEditMode ? Cursors.Hand : Cursors.Arrow,
+                ToolTip = tip,
+                Tag = d
             };
-            System.Windows.Automation.AutomationProperties.SetAutomationId(edit, "BtnPeriphEdit");
-            edit.Click += PeriphEdit_Click;
-            Grid.SetColumn(edit, 4);
-            row.Children.Add(edit);
-
-            PeriphList.Children.Add(row);
+            if (_periphEditMode)
+            {
+                rowBorder.MouseEnter += (_, __) => { if (_periphEditMode) rowBorder.Background = PeriphEditHoverBrush; };
+                rowBorder.MouseLeave += (_, __) => { if (_periphEditMode) rowBorder.Background = PeriphEditRowBrush; };
+                rowBorder.MouseLeftButtonUp += PeriphRow_Click;
+            }
+            PeriphList.Children.Add(rowBorder);
         }
     }
 
-    private void PeriphEdit_Click(object sender, RoutedEventArgs e)
+    private void ApplyPeripheralEditUi()
     {
-        if (sender is not Button b || b.Tag is not PeripheralInfo d) return;
+        if (BtnPeriphEditMode == null) return;
+        if (_periphEditMode)
+        {
+            BtnPeriphEditMode.Background = UiPalette.Accent;
+            BtnPeriphEditMode.Foreground = UiPalette.Frozen("#FFFFFF");
+            BtnPeriphEditMode.ToolTip = "退出外设编辑模式";
+        }
+        else
+        {
+            BtnPeriphEditMode.ClearValue(Button.BackgroundProperty);
+            BtnPeriphEditMode.ClearValue(Button.ForegroundProperty);
+            BtnPeriphEditMode.ToolTip = "进入外设编辑模式（名称 / 类型 / 连接方式）";
+        }
+    }
+
+    private void BtnPeriphEditMode_Click(object sender, RoutedEventArgs e)
+    {
+        _periphEditMode = !_periphEditMode;
+        _periphUiSig = "";
+        UpdatePeripheralUi(true);
+    }
+
+    private async void BtnPeriphRefresh_Click(object sender, RoutedEventArgs e)
+    {
+        if (_periph == null || _periphRefreshing) return;
+        _periphRefreshing = true;
+        BtnPeriphRefresh.IsEnabled = false;
+        DateTime before = DateTime.MinValue;
+        try { before = _periph.Current?.Time ?? DateTime.MinValue; } catch { }
+        TxtPeriphSummary.Text = "正在刷新外设…";
+        try { _periph.RefreshNow(); } catch { }
+        for (int i = 0; i < 30; i++)
+        {
+            await Task.Delay(150);
+            try
+            {
+                var cur = _periph.Current;
+                if (cur != null && cur.Time != before) break;
+            }
+            catch { break; }
+        }
+        _periphUiSig = "";
+        BtnPeriphRefresh.IsEnabled = true;
+        _periphRefreshing = false;
+        UpdatePeripheralUi(true);
+    }
+
+    private void PeriphRow_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (!_periphEditMode) return;
+        if (sender is not Border b || b.Tag is not PeripheralInfo d) return;
+        e.Handled = true;
+        _periphEditMode = false;
+        OpenPeripheralEditDialog(d);
+    }
+
+    private void OpenPeripheralEditDialog(PeripheralInfo d)
+    {
         string key = d.Key ?? "";
         _cfg.PeripheralOverrides ??= new();
         _cfg.PeripheralOverrides.TryGetValue(key, out var ov);
         var dlg = new PeripheralEditDialog(d, ov) { Owner = this };
-        if (dlg.ShowDialog() != true) return;
+        if (dlg.ShowDialog() != true)
+        {
+            _periphUiSig = "";
+            UpdatePeripheralUi(true);
+            return;
+        }
         if (dlg.RestoreDefaultRequested)
         {
             _cfg.PeripheralOverrides.Remove(key);

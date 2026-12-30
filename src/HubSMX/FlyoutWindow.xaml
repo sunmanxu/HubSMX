@@ -420,10 +420,14 @@
                     <Border x:Name="PeriphCard" Grid.Row="7" Style="{StaticResource CardBorder}" Padding="10,6,10,6" Margin="0,8,0,0" Tag="periph" PreviewMouseRightButtonUp="Card_RightClick">
                         <StackPanel>
                             <DockPanel>
-                                <TextBlock x:Name="TxtPeriphSummary" DockPanel.Dock="Right" Text="正在识别外设…" FontSize="9.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center"/>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="BtnPeriphRefresh" Style="{StaticResource IconBtn}" Content="&#xE72C;" Width="22" Height="22" FontSize="11" Click="BtnPeriphRefresh_Click" ToolTip="刷新外设识别" AutomationProperties.AutomationId="BtnPeriphRefresh"/>
+                                    <Button x:Name="BtnPeriphEditMode" Style="{StaticResource IconBtn}" Content="&#xE70F;" Width="22" Height="22" FontSize="10" Margin="4,0,0,0" Click="BtnPeriphEditMode_Click" ToolTip="进入外设编辑模式（名称 / 类型 / 连接方式）" AutomationProperties.AutomationId="BtnPeriphEditMode"/>
+                                </StackPanel>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="外设" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
                                     <Button x:Name="BtnLowBattery" Style="{StaticResource ChipBtn}" Content="低电量提醒 关" Height="18" FontSize="9" Padding="6,0" Margin="8,0,0,0" Click="CardToggle_Click" Tag="low_battery" ToolTip="外设电量 ≤20% 且未充电时托盘提醒"/>
+                                    <TextBlock x:Name="TxtPeriphSummary" Text="正在识别外设…" FontSize="9.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center" Margin="8,0,4,0" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
                             </DockPanel>
                             <StackPanel x:Name="PeriphList" Margin="0,3,0,0"/>
