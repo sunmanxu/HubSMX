@@ -36,6 +36,7 @@
     <Content Include="Assets\hubsmx.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\PresentMon.exe" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="Assets\Icons\*.svg" LogicalName="HubSMX.Icons.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Assets\peripheral_models.json" LogicalName="HubSMX.peripheral_models.json" />
   </ItemGroup>
 
 </Project>

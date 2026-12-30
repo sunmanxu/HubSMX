@@ -111,6 +111,7 @@ public sealed class HistoryChart : FrameworkElement
     public string HoverProcessA { get; set; }
     public string HoverProcessB { get; set; }
     public Func<double, string> ValueFormatter { get; set; }
+    public event Action<double> PointClicked;
     private double _hoverX = double.NaN;
 
     public HistoryChart()
@@ -135,6 +136,33 @@ public sealed class HistoryChart : FrameworkElement
             InvalidateVisual();
         }
         base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        double w = ActualWidth, h = ActualHeight;
+        var pos = e.GetPosition(this);
+        double padL = 34, padR = 8, padT = 6, padB = 20;
+        double pw = Math.Max(1, w - padL - padR);
+        double ph = Math.Max(1, h - padT - padB);
+        if (_a.Length > 0 && pos.X >= padL && pos.X <= padL + pw && pos.Y >= padT && pos.Y <= padT + ph)
+        {
+            double stepX = pw / Math.Max(1, Capacity - 1);
+            int start = Math.Max(0, _a.Length - Capacity);
+            int n = _a.Length - start;
+            double xBase = padL + pw - (n - 1) * stepX;
+            if (pos.X >= xBase - stepX / 2 && n > 0)
+            {
+                int i = Math.Clamp((int)Math.Round((pos.X - xBase) / stepX), 0, n - 1);
+                int mins = Minutes <= 10 ? 10 : Minutes <= 30 ? 30 : 60;
+                double sec = (n - 1 - i) * (mins * 60.0) / Math.Max(1, Capacity - 1);
+                _hoverX = pos.X;
+                InvalidateVisual();
+                PointClicked?.Invoke(Math.Max(0, sec));
+                e.Handled = true;
+            }
+        }
+        base.OnMouseLeftButtonDown(e);
     }
 
     protected override void OnMouseLeave(MouseEventArgs e)

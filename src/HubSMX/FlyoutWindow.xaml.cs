@@ -71,8 +71,10 @@ public partial class FlyoutWindow : Window
     private DateTime _lastGpuPowerSyncUtc = DateTime.MinValue;
     private readonly Dictionary<string, Button> _chartButtons = new();
     private readonly Dictionary<int, Button> _chartRangeButtons = new();
-    private string _chartMode = "temp";
+    private string _chartMode = "power";
     private int _chartMinutes = 10;
+    private DateTime? _pinnedRankTimeUtc;
+    private string _pinnedRankLabel;
     private readonly Grid[] _rankRows = new Grid[5];
     private readonly Border[] _rankBadges = new Border[5];
     private readonly TextBlock[] _rankNumbers = new TextBlock[5];
@@ -227,16 +229,17 @@ public partial class FlyoutWindow : Window
         _powerButtons["restore"] = BtnPowerRestore;
         _powerButtons["ultimate"] = BtnPowerUltimate;
 
-        _chartButtons["temp"] = BtnChartTemp;
         _chartButtons["power"] = BtnChartPower;
-        _chartButtons["net"] = BtnChartNet;
         _chartButtons["disk"] = BtnChartDisk;
         _chartButtons["mem"] = BtnChartMem;
+        _chartButtons["temp"] = BtnChartTemp;
+        _chartButtons["net"] = BtnChartNet;
         _chartRangeButtons[10] = BtnRange10;
         _chartRangeButtons[30] = BtnRange30;
         _chartRangeButtons[60] = BtnRange60;
         _chartMinutes = NormalizeChartMinutes(_cfg.ChartMinutes);
         _chartMode = NormalizeChartMode(_cfg.ChartMode);
+        ChartTemp.PointClicked += OnChartPointClicked;
         InitChartRankingUi();
         ApplyChartRangeUi();
         UpdateChartTabs();
@@ -1246,6 +1249,8 @@ public partial class FlyoutWindow : Window
             string mode = NormalizeChartMode(tag);
             if (mode == _chartMode) return;
             _chartMode = mode;
+            _pinnedRankTimeUtc = null;
+            _pinnedRankLabel = null;
             if (_cfg.ChartMode != mode)
             {
                 _cfg.ChartMode = mode;
@@ -1287,11 +1292,12 @@ public partial class FlyoutWindow : Window
     {
         switch ((mode ?? "").Trim().ToLowerInvariant())
         {
+            case "temp": return "temp";
             case "power": return "power";
             case "net": return "net";
             case "disk": return "disk";
             case "mem": return "mem";
-            default: return "temp";
+            default: return "power";
         }
     }
 
@@ -1324,10 +1330,20 @@ public partial class FlyoutWindow : Window
         m = NormalizeChartMinutes(m);
         if (m == _chartMinutes) return;
         _chartMinutes = m;
+        _pinnedRankTimeUtc = null;
+        _pinnedRankLabel = null;
         _cfg.ChartMinutes = m;
         _save();
         ApplyChartRangeUi();
         UpdateChart(_svc.Latest);
+    }
+
+    private void OnChartPointClicked(double secondsAgo)
+    {
+        _pinnedRankTimeUtc = DateTime.UtcNow.AddSeconds(-secondsAgo);
+        int total = (int)Math.Round(secondsAgo);
+        _pinnedRankLabel = total < 2 ? "现在" : total < 60 ? $"{total}秒前" : $"{total / 60}分{total % 60:00}秒前";
+        UpdateChartRanking();
     }
 
     private void UpdateChart(SensorSnapshot s)
@@ -1493,6 +1509,7 @@ public partial class FlyoutWindow : Window
             "power" => "power",
             "disk" => "disk",
             "mem" => "mem",
+            "net" => "net",
             _ => null
         };
         if (metric == null)
@@ -1506,22 +1523,31 @@ public partial class FlyoutWindow : Window
             "load" => "CPU / GPU 负载 Top5",
             "power" => "功耗估算 Top5",
             "disk" => "磁盘吞吐 Top5",
+            "net" => "TCP 流量 Top5",
             _ => "内存占用 Top5"
         };
-        TxtChartRankScope.Text = _chartMinutes == 60 ? "近 1 小时平均" : $"近 {_chartMinutes} 分钟平均";
-        var list = _svc?.GetProcessRanking(metric, _chartMinutes) ?? new List<ProcRankEntry>();
+        bool pinned = _pinnedRankTimeUtc.HasValue;
+        TxtChartRankScope.Text = pinned
+            ? $"已选 {_pinnedRankLabel}"
+            : _chartMinutes == 60 ? "近 1 小时平均" : $"近 {_chartMinutes} 分钟平均";
+        var list = pinned
+            ? _svc?.GetProcessRankingAt(metric, _pinnedRankTimeUtc.Value) ?? new List<ProcRankEntry>()
+            : _svc?.GetProcessRanking(metric, _chartMinutes) ?? new List<ProcRankEntry>();
         TxtChartRankEmpty.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (list.Count == 0)
         {
-            TxtChartRankEmpty.Text = metric == "power" && !(_svc?.Latest?.CpuPower.HasValue ?? false) && !(_svc?.Latest?.GpuPower.HasValue ?? false)
-                ? "未读到 CPU / GPU 功耗，暂无估算排行"
-                : "正在采样进程数据…";
+            if (pinned) TxtChartRankEmpty.Text = "该时间点暂无进程采样";
+            else if (metric == "power" && !(_svc?.Latest?.CpuPower.HasValue ?? false) && !(_svc?.Latest?.GpuPower.HasValue ?? false))
+                TxtChartRankEmpty.Text = "未读到 CPU / GPU 功耗，暂无估算排行";
+            else if (metric == "net") TxtChartRankEmpty.Text = "正在采样 TCP 流量（UDP/QUIC 暂不计入）…";
+            else TxtChartRankEmpty.Text = "正在采样进程数据…";
         }
         Brush valueBrush = metric switch
         {
             "power" => UiPalette.Power,
             "disk" => UiPalette.Purple,
             "mem" => UiPalette.Ok,
+            "net" => UiPalette.Warn,
             _ => UiPalette.Accent
         };
         for (int i = 0; i < 5; i++)
@@ -1570,6 +1596,9 @@ public partial class FlyoutWindow : Window
                     break;
                 case "disk":
                     detail = $"平均吞吐 {RateFormat.PerSec(e.Amount)}，占磁盘总吞吐 {e.Value:0.0}%";
+                    break;
+                case "net":
+                    detail = $"平均 {RateFormat.PerSec(e.Amount)}（上下行合计），占已统计 TCP 流量 {e.Value:0.0}%";
                     break;
                 default:
                     detail = $"平均占用 {e.Amount:0.0} GB，占物理内存 {e.Value:0.0}%";

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using HidSharp;
@@ -106,10 +107,33 @@ public sealed class PeripheralService : IDisposable
 
     private sealed class HidBat
     {
+        public int Vid;
         public int Pid;
         public int Slot;
         public double? Percent;
         public bool Charging;
+    }
+
+    private sealed class HidProtocolSpec
+    {
+        public string Name = "";
+        public int Vid;
+        public int UsagePage;
+        public int ReportId;
+        public byte[] Payload = Array.Empty<byte>();
+        public int Length;
+        public int LevelOffset;
+        public int WaitMs = 120;
+        public int Scale = 1;
+        public int? ChargingOffset;
+        public bool ChargingNonZero = true;
+        public int? VoltageOffset;
+        public bool VoltageBe;
+        public int? LevelMax;
+        public int LevelMin;
+        public string Mode = "feature";
+        public (int Offset, int Value)[] Expect = Array.Empty<(int, int)>();
+        public int Retries = 2;
     }
 
     private sealed class ExternalInfo
@@ -132,6 +156,145 @@ public sealed class PeripheralService : IDisposable
         0x046D, 0x1532, 0x0DB0, 0x258A, 0x373E, 0x3151, 0x1A2C, 0x320F, 0x1B1C, 0x1038,
         0x0951, 0x0B05, 0x04D9, 0x05AC, 0x054C, 0x057E, 0x0F0D, 0x2DC8, 0x1EA8, 0x11FF,
         0x05E1, 0x0C76, 0x1395, 0x1915, 0x25A7, 0x3554, 0x0BDA
+    };
+
+    // ====================== 外设型号库 + 通用 HID 电量协议 ======================
+    // 型号库与协议模板参考并移植自 Xueluoa1/ai-periph-monitor (MIT License)：
+    // Copyright (c) 2026 雪落a (B站: 雪落a77); Copyright (c) 2026 yszyszysz233
+    // https://github.com/Xueluoa1/ai-periph-monitor
+    // 设备型号/VID-PID 对照表位于 Assets/peripheral_models.json。
+
+    private static readonly Dictionary<int, string> ModelCatalog = LoadModelCatalog();
+    private static readonly HashSet<int> CatalogVids = new(ModelCatalog.Keys.Select(k => k >> 16));
+
+    private static int ParseHexInt(string s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return 0;
+        s = s.Trim();
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) s = s.Substring(2);
+        return int.TryParse(s, System.Globalization.NumberStyles.HexNumber,
+            System.Globalization.CultureInfo.InvariantCulture, out int v) ? v : 0;
+    }
+
+    private static Dictionary<int, string> LoadModelCatalog()
+    {
+        var map = new Dictionary<int, string>();
+        try
+        {
+            using var stream = typeof(PeripheralService).Assembly
+                .GetManifestResourceStream("HubSMX.peripheral_models.json");
+            if (stream == null) return map;
+            using var doc = JsonDocument.Parse(stream);
+            if (!doc.RootElement.TryGetProperty("models", out var models)) return map;
+            foreach (var item in models.EnumerateArray())
+            {
+                if (!item.TryGetProperty("vid", out var v) || !item.TryGetProperty("pid", out var p) ||
+                    !item.TryGetProperty("name", out var n)) continue;
+                int vid = ParseHexInt(v.GetString());
+                int pid = ParseHexInt(p.GetString());
+                string name = n.GetString()?.Trim();
+                if (vid > 0 && pid > 0 && !string.IsNullOrWhiteSpace(name))
+                    map[(vid << 16) | (pid & 0xFFFF)] = name;
+            }
+        }
+        catch { }
+        return map;
+    }
+
+    private static string LookupModelName(int vid, int pid)
+    {
+        if (vid <= 0 || pid <= 0) return null;
+        return ModelCatalog.TryGetValue((vid << 16) | (pid & 0xFFFF), out string name) ? name : null;
+    }
+
+    private static readonly List<HidProtocolSpec> GenericHidProtocols = new()
+    {
+        // 1. ATK / VXE / VGN 无线鼠标（Nordic 54L15，64B Output，协议 2A）
+        new HidProtocolSpec
+        {
+            Name = "ATK/VXE 54L15 协议2", Vid = 0x373B, UsagePage = 0xFF05, ReportId = 0x08,
+            Payload = new byte[] { 0x7D, 0x72, 0x02, 0x00, 0x01, 0x07, 0x01 },
+            Length = 64, LevelOffset = 7, LevelMax = 100, Mode = "output",
+            Expect = new[] { (1, 0x72), (5, 0x07) }, Retries = 3, WaitMs = 100
+        },
+        new HidProtocolSpec
+        {
+            Name = "ATK/VXE 52840 17B", Vid = 0x373B, UsagePage = 0xFF02, ReportId = 0x08,
+            Payload = new byte[] { 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49 },
+            Length = 17, LevelOffset = 6, LevelMax = 100, ChargingOffset = 7, VoltageOffset = 8, VoltageBe = true,
+            Mode = "output", Expect = new[] { (1, 0x04) }, Retries = 3, WaitMs = 100
+        },
+        new HidProtocolSpec
+        {
+            Name = "ATK 8K 54L15 64B", Vid = 0x373B, UsagePage = 0xFF02, ReportId = 0x08,
+            Payload = new byte[] { 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49 },
+            Length = 64, LevelOffset = 6, LevelMax = 100, ChargingOffset = 7, VoltageOffset = 8, VoltageBe = true,
+            Mode = "output", Expect = new[] { (1, 0x04) }, Retries = 3, WaitMs = 100
+        },
+        // 2. Compx 0x3554 通用方案（VXE / VGN / Pulsar / Scyrox / 造品 / Waizowl / Dareu）
+        new HidProtocolSpec
+        {
+            Name = "Compx 17B", Vid = 0x3554, UsagePage = 0xFF02, ReportId = 0x08,
+            Payload = new byte[] { 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49 },
+            Length = 17, LevelOffset = 6, LevelMax = 100, ChargingOffset = 7, VoltageOffset = 8, VoltageBe = true,
+            Mode = "output", Expect = new[] { (1, 0x04) }, Retries = 3, WaitMs = 100
+        },
+        new HidProtocolSpec
+        {
+            Name = "Compx 64B", Vid = 0x3554, UsagePage = 0xFF02, ReportId = 0x08,
+            Payload = new byte[] { 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x49 },
+            Length = 64, LevelOffset = 6, LevelMax = 100, ChargingOffset = 7, VoltageOffset = 8, VoltageBe = true,
+            Mode = "output", Expect = new[] { (1, 0x04) }, Retries = 3, WaitMs = 100
+        },
+        // 3. Lamzu / WLmouse
+        new HidProtocolSpec
+        {
+            Name = "Lamzu", Vid = 0x373E, UsagePage = 0xFFFF, ReportId = 0x00,
+            Payload = new byte[] { 0x00, 0x02, 0x02, 0x00, 0x83 },
+            Length = 64, LevelOffset = 7, LevelMax = 100, ChargingOffset = 6,
+            Mode = "feature", Expect = new[] { (0, 0xA1), (2, 0x02), (5, 0x83) }, Retries = 3, WaitMs = 120
+        },
+        new HidProtocolSpec
+        {
+            Name = "WLmouse", Vid = 0x342D, UsagePage = 0xFFFF, ReportId = 0x00,
+            Payload = new byte[] { 0x00, 0x02, 0x02, 0x00, 0x83 },
+            Length = 64, LevelOffset = 7, LevelMax = 100, ChargingOffset = 6,
+            Mode = "feature", Expect = new[] { (0, 0xA1), (2, 0x02), (5, 0x83) }, Retries = 3, WaitMs = 120
+        },
+        // 4. Rapoo 雷柏 VT 系列
+        new HidProtocolSpec
+        {
+            Name = "Rapoo VT 0x07", Vid = 0x24AE, UsagePage = 0xFF00, ReportId = 0x07,
+            Payload = new byte[] { 0x00, 0x04 },
+            Length = 16, LevelOffset = 3, LevelMax = 100, LevelMin = 1, ChargingOffset = 5,
+            Mode = "output", Retries = 3, WaitMs = 120
+        },
+        new HidProtocolSpec
+        {
+            Name = "Rapoo VT 0x00", Vid = 0x24AE, UsagePage = 0xFF00, ReportId = 0x00,
+            Payload = new byte[] { 0x07, 0x00, 0x04 },
+            Length = 17, LevelOffset = 4, LevelMax = 100, LevelMin = 1, ChargingOffset = 5,
+            Mode = "output", Retries = 3, WaitMs = 120
+        },
+        // 5. Endgame Gear / VAXEE / Nordic 公版
+        new HidProtocolSpec
+        {
+            Name = "Endgame Gear", Vid = 0x3367, UsagePage = 0xFF01, ReportId = 0xA1,
+            Payload = new byte[] { 0xB4 }, Length = 64, LevelOffset = 16, VoltageOffset = 17,
+            Mode = "feature", Expect = new[] { (1, 0x01) }, Retries = 3, WaitMs = 350
+        },
+        new HidProtocolSpec
+        {
+            Name = "VAXEE/ZYGEN", Vid = 0x3057, UsagePage = 0xFF05, ReportId = 0x0E,
+            Payload = new byte[] { 0xA5, 0x0B, 0x01, 0x01 }, Length = 64, LevelOffset = 5,
+            Scale = 5, LevelMax = 20, Mode = "feature", Retries = 3, WaitMs = 120
+        },
+        new HidProtocolSpec
+        {
+            Name = "Nordic nRF 2.4G", Vid = 0x1915, UsagePage = 0xFFA0, ReportId = 0x05,
+            Payload = new byte[] { 0x15, 0x00, 0x00, 0x01 }, Length = 32, LevelOffset = 9,
+            Mode = "feature", Retries = 3, WaitMs = 90
+        }
     };
 
     private static readonly string[] ExcludeWords =
@@ -199,11 +362,13 @@ public sealed class PeripheralService : IDisposable
         var all = EnumeratePnp();
         var groups = BuildGroups(all);
 
-        // 罗技 HID++ 2.0 / 雷蛇特性报告 / XInput 外设电量
+        // 罗技 HID++ 2.0 / 雷蛇特性报告 / 通用厂商 HID 协议 / XInput 外设电量
         var logiBats = new List<HidBat>();
         var razerBats = new List<HidBat>();
+        var genericBats = new List<HidBat>();
         try { logiBats.AddRange(QueryLogitechBatteries()); } catch { }
         try { razerBats.AddRange(QueryRazerBatteries(groups)); } catch { }
+        try { genericBats.AddRange(QueryGenericBatteries()); } catch { }
 
         var result = new List<PeripheralInfo>();
         int logiGroupCount = groups.Count(g => g.Nodes.Any(n => n.Vid == 0x046D));
@@ -238,6 +403,17 @@ public sealed class PeripheralService : IDisposable
                     charging = hb.Charging;
                     // 雷蛇 2.4G 接收器在 PnP 里也表现为 USB 复合设备；能读到电池报告且未充电时，
                     // 说明鼠标/键盘是通过无线接收器连接的，不能按 PnP 枚举误判成“USB / 有线供电”。
+                    if (conn == "USB" && !hb.Charging) conn = "2.4G";
+                }
+            }
+            else
+            {
+                var hb = genericBats.FirstOrDefault(b =>
+                    b.Vid == vid && g.Nodes.Any(nd => nd.Pid == b.Pid));
+                if (hb != null && hb.Percent.HasValue)
+                {
+                    bat = hb.Percent;
+                    charging = hb.Charging;
                     if (conn == "USB" && !hb.Charging) conn = "2.4G";
                 }
             }
@@ -284,7 +460,7 @@ public sealed class PeripheralService : IDisposable
 
         // 排序：带准确电量的往前，其次连接方式；稳定展示
         result = result
-            .GroupBy(r => r.Name.ToLowerInvariant())
+            .GroupBy(r => StripBtSuffix(r.Name).Trim().ToLowerInvariant())
             .Select(gp => gp.OrderByDescending(x => x.Battery.HasValue).First())
             .OrderByDescending(x => x.Battery.HasValue)
             .ThenBy(x => x.Name)
@@ -304,20 +480,24 @@ public sealed class PeripheralService : IDisposable
         var list = new List<PnpGroup>();
         foreach (var n in nodes)
         {
-            if (string.IsNullOrWhiteSpace(n.Name) || IsGenericName(n.Name)) continue;
             string cls = n.Class;
+            bool isAudioEp = cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase);
+            string model = !isAudioEp && n.Vid > 0 ? LookupModelName(n.Vid, n.Pid) : null;
+            string displayName = !string.IsNullOrWhiteSpace(model) ? model : n.Name;
+            if (string.IsNullOrWhiteSpace(displayName)) continue;
+            if (model == null && IsGenericName(displayName)) continue;
             bool include = false;
             if (cls.Equals("Mouse", StringComparison.OrdinalIgnoreCase) ||
                 cls.Equals("Keyboard", StringComparison.OrdinalIgnoreCase) ||
                 cls.Equals("HIDClass", StringComparison.OrdinalIgnoreCase))
                 include = true;
             else if (cls.Equals("USB", StringComparison.OrdinalIgnoreCase))
-                include = PeripheralVendorIds.Contains(n.Vid) || LooksPeripheral(n.RawName) || LooksPeripheral(n.Hwid);
+                include = PeripheralVendorIds.Contains(n.Vid) || CatalogVids.Contains(n.Vid) || LooksPeripheral(n.RawName) || LooksPeripheral(n.Hwid) || LooksPeripheral(displayName);
             else if (cls.Equals("Bluetooth", StringComparison.OrdinalIgnoreCase))
                 include = n.RawName.Length > 2;
             else if (cls.Equals("System", StringComparison.OrdinalIgnoreCase))
                 include = n.Battery.HasValue && IsBluetoothNode(n);
-            else if (cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase))
+            else if (isAudioEp)
                 include = LooksPeripheral(n.RawName);
             if (!include) continue;
             // 音频端点里的虚拟设备、显示器音频等不展示（清理后名称仍可能残留品牌词）
@@ -329,9 +509,8 @@ public sealed class PeripheralService : IDisposable
                     ln.Contains("high definition") || ln.Contains("usb audio") && ln.Contains("trond")) continue;
             }
             string conn = DetectConnection(n);
-            string kind = DetectKind(n, cls);
-            bool isAudioEp = cls.Equals("AudioEndpoint", StringComparison.OrdinalIgnoreCase);
-            string name = isAudioEp ? CleanName(n.RawName, true) : n.Name;
+            string kind = DetectKind(n, cls, model);
+            string name = model ?? (isAudioEp ? CleanName(n.RawName, true) : n.Name);
             if (string.IsNullOrWhiteSpace(name)) continue;
 
             // 合并同名同型号（例如罗技 G913 同时出现有线节点和接收器节点）
@@ -394,11 +573,11 @@ public sealed class PeripheralService : IDisposable
         {
             string prev = n;
             n = Regex.Replace(n,
-                @"\s*[-–—]?\s*(Hands[- ]?Free(\s+AG)?(\s+Audio)?|AG\s*Audio|Stereo|Mono|Headphones?|Headset|Earphones?|Earbuds?|Bluetooth|BT)\s*$",
+                @"\s*[-–—]?\s*(Hands[- ]?Free(\s+AG)?(\s+Audio)?|AG\s*Audio|Stereo|Mono|Headphones?|Headset|Earphones?|Earbuds?|Bluetooth|BT|Avrcp(\s*传输)?|AVCTP(\s*传输)?|A2DP|HFP|传输)\s*$",
                 "", RegexOptions.IgnoreCase).Trim();
             n = Regex.Replace(n, @"\s*[-–—]?\s*(立体声|免提|蓝牙|耳机|耳麦)\s*$", "").Trim();
             n = Regex.Replace(n,
-                @"\s*\((Hands[- ]?Free(\s+AG)?(\s+Audio)?|AG\s*Audio|Stereo|Mono|Headphones?|Headset|Bluetooth|立体声|免提|蓝牙|耳机|耳麦)\)\s*$",
+                @"\s*\((Hands[- ]?Free(\s+AG)?(\s+Audio)?|AG\s*Audio|Stereo|Mono|Headphones?|Headset|Bluetooth|Avrcp(\s*传输)?|立体声|免提|蓝牙|耳机|耳麦)\)\s*$",
                 "", RegexOptions.IgnoreCase).Trim();
             if (n == prev) break;
         }
@@ -432,11 +611,11 @@ public sealed class PeripheralService : IDisposable
         return "USB";
     }
 
-    private static string DetectKind(PnpNode n, string cls)
+    private static string DetectKind(PnpNode n, string cls, string model = null)
     {
-        string s = ((n.RawName ?? "") + " " + (n.Name ?? "") + " " + (n.Hwid ?? "")).ToLowerInvariant();
-        if (Regex.IsMatch(s, @"mouse|鼠标|orochi|viper|deathadder|gpw|g pro|vxe|atk|dragonfly|lamzu|pulsar|razer.*v2"))
-            if (!Regex.IsMatch(s, @"keyboard|键盘|g913|g915|g512|g610|g810")) return "鼠标";
+        string s = ((model ?? "") + " " + (n.RawName ?? "") + " " + (n.Name ?? "") + " " + (n.Hwid ?? "")).ToLowerInvariant();
+        if (Regex.IsMatch(s, @"mouse|鼠标|orochi|viper|deathadder|gpw|g pro|vxe|atk|vgn|dragonfly|lamzu|兰族|pulsar|scyrox|wlmouse|万灵|mchose|迈丛|rapoo|雷柏|aula|狼蛛|endgame|xm2w|op1w|vaxee|zygen|ninjutso|waizowl|zaopin|dareu|razer.*v2"))
+            if (!Regex.IsMatch(s, @"keyboard|键盘|g913|g915|g512|g610|g810|k99|rainy75|infi75")) return "鼠标";
         if (Regex.IsMatch(s, @"keyboard|键盘|g913|g915|g512|g610|g810|k99|rainy75|infi75")) return "键盘";
         // 音频端点 InstanceId 中 {0.0.1.xxx} 为采集设备（麦克风），{0.0.0.xxx} 为播放设备；
         // 再结合名称识别 USB 麦克风（如 Razer Seiren 等名称不含 Microphone 的设备）。
@@ -941,6 +1120,189 @@ public sealed class PeripheralService : IDisposable
             {
                 try { s?.Dispose(); } catch { }
                 try { h?.Dispose(); } catch { }
+            }
+        }
+        return results;
+    }
+
+    // ====================== 通用厂商 HID 电量协议 ======================
+
+    private static HashSet<int> ReadUsagePages(HidDevice dev)
+    {
+        var pages = new HashSet<int>();
+        try
+        {
+            var b = dev.GetRawReportDescriptor();
+            if (b == null) return pages;
+            int i = 0;
+            while (i < b.Length)
+            {
+                byte prefix = b[i];
+                if (prefix == 0xFE)
+                {
+                    if (i + 2 >= b.Length) break;
+                    int dataSize = b[i + 1];
+                    i += 3 + dataSize;
+                    continue;
+                }
+                int sizeCode = prefix & 0x03;
+                int size = sizeCode == 3 ? 4 : sizeCode;
+                if ((prefix & 0xFC) == 0x04) // Global: Usage Page
+                {
+                    int val = 0;
+                    for (int k = 0; k < size && i + 1 + k < b.Length; k++)
+                        val |= b[i + 1 + k] << (8 * k);
+                    pages.Add(val);
+                }
+                i += 1 + size;
+            }
+        }
+        catch { }
+        return pages;
+    }
+
+    private static bool MatchesProtocolExpect(HidProtocolSpec spec, byte[] report)
+    {
+        if (report == null || report.Length == 0) return false;
+        foreach (var (off, val) in spec.Expect)
+            if (off < 0 || off >= report.Length || report[off] != val) return false;
+        return true;
+    }
+
+    private static bool TryDecodeProtocol(HidProtocolSpec spec, byte[] report, out double pct, out bool charging)
+    {
+        pct = 0;
+        charging = false;
+        if (!MatchesProtocolExpect(spec, report)) return false;
+        if (report.Length <= spec.LevelOffset) return false;
+        int raw = report[spec.LevelOffset];
+        if (spec.LevelMax.HasValue && raw > spec.LevelMax.Value) return false;
+        if (raw < spec.LevelMin) return false;
+        pct = Math.Clamp(raw * (double)spec.Scale, 0, 100);
+        if (spec.ChargingOffset.HasValue && report.Length > spec.ChargingOffset.Value)
+        {
+            bool nz = report[spec.ChargingOffset.Value] != 0;
+            charging = spec.ChargingNonZero ? nz : !nz;
+        }
+        return true;
+    }
+
+    private static byte[] RawFeatureExchange(SafeFileHandle h, byte[] body, int waitMs, int respLen)
+    {
+        IntPtr p = IntPtr.Zero;
+        try
+        {
+            p = Marshal.AllocHGlobal(respLen);
+            Marshal.Copy(body, 0, p, Math.Min(body.Length, respLen));
+            if (!HidD_SetFeature(h, p, respLen)) return null;
+            Thread.Sleep(waitMs);
+            Marshal.Copy(new byte[respLen], 0, p, respLen);
+            if (!HidD_GetFeature(h, p, respLen)) return null;
+            var resp = new byte[respLen];
+            Marshal.Copy(p, resp, 0, respLen);
+            return resp;
+        }
+        catch { return null; }
+        finally { if (p != IntPtr.Zero) try { Marshal.FreeHGlobal(p); } catch { } }
+    }
+
+    private static HidBat TryReadHidProtocol(HidDevice dev, HidProtocolSpec spec)
+    {
+        HidStream s = null;
+        SafeFileHandle fh = null;
+        try
+        {
+            if (!dev.TryOpen(out s))
+            {
+                if (spec.Mode == "feature") fh = OpenRazerFeatureHandle(dev.DevicePath);
+                if (fh == null || fh.IsInvalid) return null;
+            }
+            for (int attempt = 0; attempt < Math.Max(1, spec.Retries); attempt++)
+            {
+                byte[] body = new byte[Math.Max(1, spec.Length)];
+                body[0] = (byte)spec.ReportId;
+                if (spec.Payload.Length > 0)
+                    Array.Copy(spec.Payload, 0, body, 1, Math.Min(spec.Payload.Length, body.Length - 1));
+                byte[] report = null;
+                if (spec.Mode == "feature")
+                {
+                    if (s != null)
+                    {
+                        try
+                        {
+                            s.WriteTimeout = 350;
+                            s.ReadTimeout = 350;
+                            s.SetFeature(body);
+                            Thread.Sleep(spec.WaitMs);
+                            var resp = new byte[body.Length];
+                            s.GetFeature(resp);
+                            report = resp;
+                        }
+                        catch { report = null; }
+                    }
+                    if (report == null && fh != null && !fh.IsInvalid)
+                        report = RawFeatureExchange(fh, body, spec.WaitMs, body.Length);
+                }
+                else
+                {
+                    if (s == null) return null;
+                    try
+                    {
+                        s.WriteTimeout = 300;
+                        s.ReadTimeout = 150;
+                        s.Write(body);
+                        Thread.Sleep(spec.WaitMs);
+                        long deadline = Environment.TickCount64 + 600;
+                        while (Environment.TickCount64 < deadline)
+                        {
+                            var resp = new byte[Math.Max(body.Length, dev.MaxInputReportLength)];
+                            int n;
+                            try { n = s.Read(resp, 0, resp.Length); }
+                            catch (TimeoutException) { continue; }
+                            catch { break; }
+                            if (n <= 0) continue;
+                            if (n < resp.Length) Array.Resize(ref resp, n);
+                            report = resp;
+                            if (MatchesProtocolExpect(spec, report)) break;
+                        }
+                    }
+                    catch { report = null; }
+                }
+                if (report != null && TryDecodeProtocol(spec, report, out double pct, out bool charging))
+                    return new HidBat { Vid = dev.VendorID, Pid = dev.ProductID, Percent = pct, Charging = charging };
+            }
+        }
+        catch { }
+        finally
+        {
+            try { s?.Dispose(); } catch { }
+            try { fh?.Dispose(); } catch { }
+        }
+        return null;
+    }
+
+    private static List<HidBat> QueryGenericBatteries()
+    {
+        var results = new List<HidBat>();
+        var vids = new HashSet<int>(GenericHidProtocols.Select(p => p.Vid));
+        if (vids.Count == 0) return results;
+        foreach (var dev in DeviceList.Local.GetHidDevices())
+        {
+            int vid = dev.VendorID, pid = dev.ProductID;
+            if (!vids.Contains(vid) || pid == 0) continue;
+            if (results.Any(r => r.Vid == vid && r.Pid == pid)) continue;
+            var pages = ReadUsagePages(dev);
+            foreach (var spec in GenericHidProtocols.Where(p => p.Vid == vid))
+            {
+                if (pages.Count > 0 && !pages.Contains(spec.UsagePage)) continue;
+                if (spec.Mode == "feature" && dev.MaxFeatureReportLength > 0 && dev.MaxFeatureReportLength < spec.Length) continue;
+                if (spec.Mode == "output" && dev.MaxOutputReportLength > 0 && dev.MaxOutputReportLength < spec.Length) continue;
+                var bat = TryReadHidProtocol(dev, spec);
+                if (bat != null)
+                {
+                    results.Add(bat);
+                    break;
+                }
             }
         }
         return results;

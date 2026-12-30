@@ -1,0 +1,879 @@
+{
+  "source": "https://github.com/Xueluoa1/ai-periph-monitor",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 雪落a (B站: 雪落a77); Copyright (c) 2026 yszyszysz233",
+  "note": "设备型号/VID-PID 对照，来自 ai-periph-monitor app/devices.json；仅用于识别型号名称。",
+  "models": [
+    {
+      "name": "HyperX Cloud II Wireless 耳机",
+      "vid": "0x03F0",
+      "pid": "0x018B"
+    },
+    {
+      "name": "HyperX Cloud III Wireless 耳机",
+      "vid": "0x03F0",
+      "pid": "0x05B7"
+    },
+    {
+      "name": "HyperX Cloud II Wireless 耳机",
+      "vid": "0x03F0",
+      "pid": "0x0696"
+    },
+    {
+      "name": "HyperX Cloud II Core Wireless 耳机",
+      "vid": "0x03F0",
+      "pid": "0x0795"
+    },
+    {
+      "name": "HyperX Cloud Alpha 2 Wireless 耳机",
+      "vid": "0x03F0",
+      "pid": "0x08BE"
+    },
+    {
+      "name": "HyperX Cloud II Core Wireless 耳机",
+      "vid": "0x03F0",
+      "pid": "0x0995"
+    },
+    {
+      "name": "HyperX Cloud III Wireless 耳机",
+      "vid": "0x03F0",
+      "pid": "0x0C9D"
+    },
+    {
+      "name": "索尼 INZONE H5 耳机",
+      "vid": "0x054C",
+      "pid": "0x0EBF"
+    },
+    {
+      "name": "索尼 INZONE H9 II 耳机",
+      "vid": "0x054C",
+      "pid": "0x0FA8"
+    },
+    {
+      "name": "Nintendo Switch Pro Controller 兼容手柄",
+      "vid": "0x057E",
+      "pid": "0x2009"
+    },
+    {
+      "name": "SONiX 2.4G 无线键盘（共用接收器）",
+      "vid": "0x05AC",
+      "pid": "0x024F"
+    },
+    {
+      "name": "2.4G 鼠标接收器（待读取配对型号）",
+      "vid": "0x093A",
+      "pid": "0x522C"
+    },
+    {
+      "name": "Ninjutso Sora V3 鼠标",
+      "vid": "0x093A",
+      "pid": "0xEB02"
+    },
+    {
+      "name": "ROG 游侠 RX TKL 无线键盘",
+      "vid": "0x0B05",
+      "pid": "0x1A07"
+    },
+    {
+      "name": "ROG 龙鳞 ACE 2 / SPEEDNOVA 8K 鼠标",
+      "vid": "0x0B05",
+      "pid": "0x1AD0"
+    },
+    {
+      "name": "ROG PELTA（破风）无线耳机",
+      "vid": "0x0B05",
+      "pid": "0x1B84"
+    },
+    {
+      "name": "AULA / AJAZZ 2.4G 键盘",
+      "vid": "0x0C45",
+      "pid": "0xFEF8"
+    },
+    {
+      "name": "AULA / AJAZZ 2.4G 键盘",
+      "vid": "0x0C45",
+      "pid": "0xFEF9"
+    },
+    {
+      "name": "AULA / AJAZZ 2.4G 键盘",
+      "vid": "0x0C45",
+      "pid": "0xFEFA"
+    },
+    {
+      "name": "黑爵 AJAZZ MK87 Pro 键盘",
+      "vid": "0x0C45",
+      "pid": "0xFEFC"
+    },
+    {
+      "name": "AULA / AJAZZ 2.4G 键盘",
+      "vid": "0x0C45",
+      "pid": "0xFEFD"
+    },
+    {
+      "name": "狼蛛 AULA F87 Pro V2D 键盘",
+      "vid": "0x0C45",
+      "pid": "0xFEFE"
+    },
+    {
+      "name": "赛睿 Aerox 3 Wireless 鼠标",
+      "vid": "0x1038",
+      "pid": "0x1838"
+    },
+    {
+      "name": "赛睿 Prime Wireless 鼠标",
+      "vid": "0x1038",
+      "pid": "0x1840"
+    },
+    {
+      "name": "赛睿 Prime Mini Wireless 鼠标",
+      "vid": "0x1038",
+      "pid": "0x1848"
+    },
+    {
+      "name": "赛睿 Aerox 5 Wireless 鼠标",
+      "vid": "0x1038",
+      "pid": "0x1852"
+    },
+    {
+      "name": "赛睿 Aerox 9 Wireless 鼠标",
+      "vid": "0x1038",
+      "pid": "0x1858"
+    },
+    {
+      "name": "赛睿 Aerox 5 Wireless Destiny 2 鼠标",
+      "vid": "0x1038",
+      "pid": "0x185C"
+    },
+    {
+      "name": "赛睿 Aerox 5 Wireless Diablo IV 鼠标",
+      "vid": "0x1038",
+      "pid": "0x1860"
+    },
+    {
+      "name": "赛睿 Aerox 9 Wireless WoW 鼠标",
+      "vid": "0x1038",
+      "pid": "0x1874"
+    },
+    {
+      "name": "赛睿 Aerox 3 Wireless CS2 Dragon Lore 鼠标",
+      "vid": "0x1038",
+      "pid": "0x1878"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7 耳机",
+      "vid": "0x1038",
+      "pid": "0x2202"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7X 耳机",
+      "vid": "0x1038",
+      "pid": "0x2206"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7P 耳机",
+      "vid": "0x1038",
+      "pid": "0x220A"
+    },
+    {
+      "name": "赛睿 Arctis 7+ 耳机",
+      "vid": "0x1038",
+      "pid": "0x220E"
+    },
+    {
+      "name": "赛睿 Arctis 7+ PS5 耳机",
+      "vid": "0x1038",
+      "pid": "0x2212"
+    },
+    {
+      "name": "赛睿 Arctis 7+ Xbox 耳机",
+      "vid": "0x1038",
+      "pid": "0x2216"
+    },
+    {
+      "name": "赛睿 Arctis Nova 5 耳机",
+      "vid": "0x1038",
+      "pid": "0x2232"
+    },
+    {
+      "name": "赛睿 Arctis 7+ Destiny 耳机",
+      "vid": "0x1038",
+      "pid": "0x2236"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7 Diablo IV 耳机",
+      "vid": "0x1038",
+      "pid": "0x223A"
+    },
+    {
+      "name": "赛睿 Arctis Nova 5X 耳机",
+      "vid": "0x1038",
+      "pid": "0x2253"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7X 耳机",
+      "vid": "0x1038",
+      "pid": "0x2258"
+    },
+    {
+      "name": "赛睿 Arctis Nova 3P Wireless 耳机",
+      "vid": "0x1038",
+      "pid": "0x2269"
+    },
+    {
+      "name": "赛睿 Arctis Nova 3X Wireless 耳机",
+      "vid": "0x1038",
+      "pid": "0x226D"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7 WoW 耳机",
+      "vid": "0x1038",
+      "pid": "0x227A"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7 Gen 2 耳机",
+      "vid": "0x1038",
+      "pid": "0x227E"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7P 耳机",
+      "vid": "0x1038",
+      "pid": "0x2298"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7X 耳机",
+      "vid": "0x1038",
+      "pid": "0x229E"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7 耳机",
+      "vid": "0x1038",
+      "pid": "0x22A1"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7X 耳机",
+      "vid": "0x1038",
+      "pid": "0x22A4"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7X 耳机",
+      "vid": "0x1038",
+      "pid": "0x22A5"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7P 耳机",
+      "vid": "0x1038",
+      "pid": "0x22A7"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7 Diablo IV 耳机",
+      "vid": "0x1038",
+      "pid": "0x22A9"
+    },
+    {
+      "name": "赛睿 Arctis Nova 7X 耳机",
+      "vid": "0x1038",
+      "pid": "0x22AD"
+    },
+    {
+      "name": "赛睿 Arctis GameBuds 耳机",
+      "vid": "0x1038",
+      "pid": "0x230A"
+    },
+    {
+      "name": "雷蛇 Razer Barracuda X（梭鱼 X）耳机",
+      "vid": "0x1532",
+      "pid": "0x0550"
+    },
+    {
+      "name": "达摩鲨 Nordic 接收器（待读取配对型号）",
+      "vid": "0x1915",
+      "pid": "0x0723"
+    },
+    {
+      "name": "Ninjutso Sora V2 鼠标（1K 接收器）",
+      "vid": "0x1915",
+      "pid": "0xAE1C"
+    },
+    {
+      "name": "黑爵 AJAZZ AK820 Max Plus / XY 2.4G 键盘",
+      "vid": "0x1A2C",
+      "pid": "0x8FFF"
+    },
+    {
+      "name": "2.4G 无线鼠标（等待型号上报）",
+      "vid": "0x1D57",
+      "pid": "0xFA60"
+    },
+    {
+      "name": "NZXT Lift Elite Wireless 鼠标",
+      "vid": "0x1E71",
+      "pid": "0x2101"
+    },
+    {
+      "name": "MCHOSE A5 Pro Max",
+      "vid": "0x2023",
+      "pid": "0xF013"
+    },
+    {
+      "name": "MCHOSE A5 Pro Max",
+      "vid": "0x2023",
+      "pid": "0xF015"
+    },
+    {
+      "name": "MCHOSE A5 Pro Max",
+      "vid": "0x2023",
+      "pid": "0xF019"
+    },
+    {
+      "name": "北通 KP70A 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x5130"
+    },
+    {
+      "name": "北通 KP50B 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x5134"
+    },
+    {
+      "name": "北通 KP50C 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x514A"
+    },
+    {
+      "name": "北通 KP50D 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x5151"
+    },
+    {
+      "name": "北通 KP50E 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x5153"
+    },
+    {
+      "name": "北通 KP20D 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x5159"
+    },
+    {
+      "name": "北通 KP40D 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x515C"
+    },
+    {
+      "name": "北通 KP70B 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x5160"
+    },
+    {
+      "name": "北通 KP40MCK 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x5164"
+    },
+    {
+      "name": "北通 KP40MCF 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x5166"
+    },
+    {
+      "name": "北通 KP70A1 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x516E"
+    },
+    {
+      "name": "北通 KP20DL 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x5170"
+    },
+    {
+      "name": "北通 KP70C 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x5174"
+    },
+    {
+      "name": "北通 KP70C1 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x518B"
+    },
+    {
+      "name": "北通 KP70C2 无线手柄",
+      "vid": "0x20BC",
+      "pid": "0x518D"
+    },
+    {
+      "name": "北通鲲鹏20 手柄",
+      "vid": "0x20BC",
+      "pid": "0x5191"
+    },
+    {
+      "name": "M7 Pro 兼容无线鼠标（共用接收器）",
+      "vid": "0x248A",
+      "pid": "0x5B2F"
+    },
+    {
+      "name": "达摩鲨 Darmoshark M3 鼠标",
+      "vid": "0x248A",
+      "pid": "0xFF30"
+    },
+    {
+      "name": "达摩鲨 Darmoshark M3S 鼠标",
+      "vid": "0x248A",
+      "pid": "0xFF31"
+    },
+    {
+      "name": "VK M3 系列接收器（待读取配对型号）",
+      "vid": "0x249A",
+      "pid": "0x5C2F"
+    },
+    {
+      "name": "雷柏 Rapoo VT9 Pro 鼠标",
+      "vid": "0x24AE",
+      "pid": "0x1205"
+    },
+    {
+      "name": "雷柏 Rapoo VT7 V2 鼠标",
+      "vid": "0x24AE",
+      "pid": "0x1460"
+    },
+    {
+      "name": "雷柏 Rapoo VT3S V2 鼠标",
+      "vid": "0x24AE",
+      "pid": "0x1464"
+    },
+    {
+      "name": "达尔优 DAREU A950 PRO Mg 鼠标",
+      "vid": "0x260D",
+      "pid": "0x1114"
+    },
+    {
+      "name": "迈从 MCHOSE 无线耳机（共享接收器）",
+      "vid": "0x291D",
+      "pid": "0x385D"
+    },
+    {
+      "name": "八位堂 SF30 Pro 蓝牙手柄",
+      "vid": "0x2DC8",
+      "pid": "0x6000"
+    },
+    {
+      "name": "八位堂 SN30 Pro 蓝牙手柄",
+      "vid": "0x2DC8",
+      "pid": "0x6001"
+    },
+    {
+      "name": "八位堂 Pro 2 蓝牙手柄",
+      "vid": "0x2DC8",
+      "pid": "0x6003"
+    },
+    {
+      "name": "八位堂 Pro 2 蓝牙手柄",
+      "vid": "0x2DC8",
+      "pid": "0x6006"
+    },
+    {
+      "name": "八位堂 Pro 3 蓝牙手柄",
+      "vid": "0x2DC8",
+      "pid": "0x6009"
+    },
+    {
+      "name": "八位堂 SF30 Pro 蓝牙手柄",
+      "vid": "0x2DC8",
+      "pid": "0x6100"
+    },
+    {
+      "name": "八位堂 SN30 Pro 蓝牙手柄",
+      "vid": "0x2DC8",
+      "pid": "0x6101"
+    },
+    {
+      "name": "Akko / MonsGeek 2.4G 键盘",
+      "vid": "0x3151",
+      "pid": "0x5038"
+    },
+    {
+      "name": "多彩 DELUX M618XSD 鼠标",
+      "vid": "0x320F",
+      "pid": "0x221D"
+    },
+    {
+      "name": "VGN V98（用户确认的共享接收器）",
+      "vid": "0x320F",
+      "pid": "0x5088"
+    },
+    {
+      "name": "漫步者电竞 HECATE G3M Pro 鼠标",
+      "vid": "0x320F",
+      "pid": "0x706E"
+    },
+    {
+      "name": "G-Wolves HTX Mini 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x2717"
+    },
+    {
+      "name": "G-Wolves Fenrir 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x3517"
+    },
+    {
+      "name": "G-Wolves Fenrir Pro 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x3617"
+    },
+    {
+      "name": "G-Wolves Fenrir Max 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x3717"
+    },
+    {
+      "name": "G-Wolves HTM Plus 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x3817"
+    },
+    {
+      "name": "G-Wolves 8K 接收器鼠标（共享型号）",
+      "vid": "0x33E4",
+      "pid": "0x3854"
+    },
+    {
+      "name": "G-Wolves VUK 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x3917"
+    },
+    {
+      "name": "G-Wolves HTS Ultra 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5317"
+    },
+    {
+      "name": "G-Wolves HTS Plus ACE 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5403"
+    },
+    {
+      "name": "G-Wolves HTS Plus 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5407"
+    },
+    {
+      "name": "G-Wolves HTS Plus 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5417"
+    },
+    {
+      "name": "G-Wolves HTXU 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5617"
+    },
+    {
+      "name": "G-Wolves HTX ACE 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5703"
+    },
+    {
+      "name": "G-Wolves HTX 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5707"
+    },
+    {
+      "name": "G-Wolves HTX 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5717"
+    },
+    {
+      "name": "G-Wolves HSK Pro ACE 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5803"
+    },
+    {
+      "name": "G-Wolves HSK Pro 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5807"
+    },
+    {
+      "name": "G-Wolves HSK Pro 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5817"
+    },
+    {
+      "name": "G-Wolves HSK Plus ACE 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5903"
+    },
+    {
+      "name": "G-Wolves HSK Plus 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5907"
+    },
+    {
+      "name": "G-Wolves HSK Plus 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x5917"
+    },
+    {
+      "name": "G-Wolves HSK Pro 2.0 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x6817"
+    },
+    {
+      "name": "G-Wolves HSK Lite 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x7203"
+    },
+    {
+      "name": "G-Wolves HTR 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x7713"
+    },
+    {
+      "name": "G-Wolves HTR Pro 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x7717"
+    },
+    {
+      "name": "G-Wolves HT-S2 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x7913"
+    },
+    {
+      "name": "G-Wolves HT-S2 Pro 鼠标",
+      "vid": "0x33E4",
+      "pid": "0x7917"
+    },
+    {
+      "name": "RK R75 Pro 键盘",
+      "vid": "0x342D",
+      "pid": "0xE487"
+    },
+    {
+      "name": "Keychron Ultra-Link 8K 接收器鼠标",
+      "vid": "0x3434",
+      "pid": "0xD028"
+    },
+    {
+      "name": "小鸡 GameSir 旋风2 手柄",
+      "vid": "0x3537",
+      "pid": "0x100B"
+    },
+    {
+      "name": "小鸡 GameSir G7 Pro",
+      "vid": "0x3537",
+      "pid": "0x10B9"
+    },
+    {
+      "name": "2.4G 无线键盘接收器（待读取配对型号）",
+      "vid": "0x3554",
+      "pid": "0xFA09"
+    },
+    {
+      "name": "漫步者 HECATE G5 无线版耳机接收器",
+      "vid": "0x35BB",
+      "pid": "0xA008"
+    },
+    {
+      "name": "漫步者 HECATE G5 Max 无线耳机",
+      "vid": "0x35BB",
+      "pid": "0xA00B"
+    },
+    {
+      "name": "漫步者 HECATE G4 MAX 底座版耳机",
+      "vid": "0x35BB",
+      "pid": "0xA22D"
+    },
+    {
+      "name": "WLmouse Beast Mini Pro",
+      "vid": "0x36A7",
+      "pid": "0xA868"
+    },
+    {
+      "name": "WLmouse Beast Mini Pro",
+      "vid": "0x36A7",
+      "pid": "0xA869"
+    },
+    {
+      "name": "WLmouse Beast X Pro",
+      "vid": "0x36A7",
+      "pid": "0xA870"
+    },
+    {
+      "name": "WLmouse Beast X Pro",
+      "vid": "0x36A7",
+      "pid": "0xA871"
+    },
+    {
+      "name": "WLmouse Beast Max",
+      "vid": "0x36A7",
+      "pid": "0xA880"
+    },
+    {
+      "name": "WLmouse Beast Max",
+      "vid": "0x36A7",
+      "pid": "0xA881"
+    },
+    {
+      "name": "WLmouse 1K Receiver",
+      "vid": "0x36A7",
+      "pid": "0xA882"
+    },
+    {
+      "name": "WLmouse Beast X",
+      "vid": "0x36A7",
+      "pid": "0xA883"
+    },
+    {
+      "name": "WLmouse Beast X",
+      "vid": "0x36A7",
+      "pid": "0xA884"
+    },
+    {
+      "name": "WLmouse Beast Mini",
+      "vid": "0x36A7",
+      "pid": "0xA885"
+    },
+    {
+      "name": "WLmouse Beast Mini",
+      "vid": "0x36A7",
+      "pid": "0xA886"
+    },
+    {
+      "name": "RK Royal Kludge M3 鼠标",
+      "vid": "0x372E",
+      "pid": "0x1019"
+    },
+    {
+      "name": "前行者 EWEADN 无线鼠标（等待配对型号）",
+      "vid": "0x372E",
+      "pid": "0x1026"
+    },
+    {
+      "name": "LAMZU Maya X",
+      "vid": "0x373E",
+      "pid": "0x001C"
+    },
+    {
+      "name": "LAMZU Maya X",
+      "vid": "0x373E",
+      "pid": "0x001D"
+    },
+    {
+      "name": "LAMZU Maya X",
+      "vid": "0x373E",
+      "pid": "0x001E"
+    },
+    {
+      "name": "Hitscan Hyperlight 鼠标",
+      "vid": "0x3770",
+      "pid": "0x0200"
+    },
+    {
+      "name": "飞智黑武士5 Pro 手柄",
+      "vid": "0x37D7",
+      "pid": "0x2401"
+    },
+    {
+      "name": "飞智八爪鱼5 手柄",
+      "vid": "0x37D7",
+      "pid": "0x2501"
+    },
+    {
+      "name": "迈从 M HUB V3 无线鼠标（共享接收器）",
+      "vid": "0x3837",
+      "pid": "0x1014"
+    },
+    {
+      "name": "迈从 M HUB V3 无线鼠标（共享接收器）",
+      "vid": "0x3837",
+      "pid": "0x1016"
+    },
+    {
+      "name": "迈从 M HUB V3 无线鼠标（共享接收器）",
+      "vid": "0x3837",
+      "pid": "0x1018"
+    },
+    {
+      "name": "迈从 MCHOSE G75 V2 键盘",
+      "vid": "0x3837",
+      "pid": "0x3033"
+    },
+    {
+      "name": "迈从 MCHOSE V9 Turbo+ 耳机",
+      "vid": "0x3837",
+      "pid": "0x600A"
+    },
+    {
+      "name": "迈从 MCHOSE V9 Turbo 耳机",
+      "vid": "0x3837",
+      "pid": "0x600D"
+    },
+    {
+      "name": "迈从 MCHOSE X9 耳机",
+      "vid": "0x3837",
+      "pid": "0x6045"
+    },
+    {
+      "name": "洛斐 Lofree Hyzen 键盘",
+      "vid": "0x388D",
+      "pid": "0x0025"
+    },
+    {
+      "name": "VGN 蜻蜓 3 Master+（大师三）鼠标",
+      "vid": "0x391D",
+      "pid": "0x1005"
+    },
+    {
+      "name": "2.4G 无线键盘接收器（待读取配对型号）",
+      "vid": "0x41E4",
+      "pid": "0x2004"
+    },
+    {
+      "name": "迈从 MCHOSE V9 耳机",
+      "vid": "0x41E4",
+      "pid": "0x3201"
+    },
+    {
+      "name": "迈从 MCHOSE V9 Pro 耳机",
+      "vid": "0x41E4",
+      "pid": "0x3202"
+    },
+    {
+      "name": "迈从 MCHOSE S9 Pro 耳机",
+      "vid": "0x41E4",
+      "pid": "0x3402"
+    },
+    {
+      "name": "迈从 MCHOSE G9 Pro 耳机",
+      "vid": "0x41E4",
+      "pid": "0x3502"
+    },
+    {
+      "name": "黑爵 AJAZZ NJ07 鼠标",
+      "vid": "0xA8A5",
+      "pid": "0x2157"
+    },
+    {
+      "name": "黑爵 AJAZZ NJ08 鼠标",
+      "vid": "0xA8A5",
+      "pid": "0x2158"
+    },
+    {
+      "name": "黑爵 AJAZZ NJ07 MC 鼠标",
+      "vid": "0xA8A5",
+      "pid": "0x2167"
+    },
+    {
+      "name": "黑爵 AJAZZ NJ08 MC 鼠标",
+      "vid": "0xA8A5",
+      "pid": "0x2168"
+    },
+    {
+      "name": "黑爵 AJAZZ NJ07 MC Pro 鼠标",
+      "vid": "0xA8A5",
+      "pid": "0x2177"
+    },
+    {
+      "name": "黑爵 AJAZZ NJ08 MC Pro 鼠标",
+      "vid": "0xA8A5",
+      "pid": "0x2178"
+    }
+  ]
+}
+

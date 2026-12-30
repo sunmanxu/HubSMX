@@ -82,6 +82,7 @@ public sealed class SensorSnapshot
     public string TopMemProcess;
     public string TopDiskReadProcess;
     public string TopDiskWriteProcess;
+    public string TopNetProcess;
 
     public double[] CpuTempHistory;
     public double[] GpuTempHistory;
@@ -128,6 +129,7 @@ public sealed class ProcRankSample
     public List<ProcRankEntry> Disk = new();
     public List<ProcRankEntry> Power = new();
     public List<ProcRankEntry> Load = new();
+    public List<ProcRankEntry> Net = new();
 }
 
 public sealed class FanService : IDisposable
@@ -234,6 +236,193 @@ public sealed class FanService : IDisposable
 
     [DllImport("pdh.dll")]
     private static extern uint PdhCloseQuery(IntPtr query);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MIB_TCPROW
+    {
+        public uint State;
+        public uint LocalAddr;
+        public uint LocalPort;
+        public uint RemoteAddr;
+        public uint RemotePort;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MIB_TCP6ROW
+    {
+        public ulong LocalAddr0;
+        public ulong LocalAddr1;
+        public uint LocalScope;
+        public uint LocalPort;
+        public ulong RemoteAddr0;
+        public ulong RemoteAddr1;
+        public uint RemoteScope;
+        public uint RemotePort;
+        public uint State;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TCP_ESTATS_DATA_ROD_V0
+    {
+        public ulong DataBytesOut;
+        public ulong DataSegsOut;
+        public ulong DataBytesIn;
+        public ulong DataSegsIn;
+        public ulong SegsOut;
+        public ulong SegsIn;
+        public uint SoftErrors;
+        public uint SoftErrorReason;
+        public uint SndUna;
+        public uint SndNxt;
+        public uint SndMax;
+        public ulong ThruBytesAcked;
+        public uint RcvNxt;
+        public ulong ThruBytesReceived;
+    }
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int pdwSize, bool bOrder,
+        int ulAf, int tableClass, uint reserved);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint SetPerTcpConnectionEStats(ref MIB_TCPROW row, int estatsType,
+        ref byte rw, uint rwVersion, uint rwSize, uint offset);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetPerTcpConnectionEStats(ref MIB_TCPROW row, int estatsType,
+        IntPtr rw, uint rwVersion, uint rwSize, IntPtr ros, uint rosVersion, uint rosSize,
+        IntPtr rod, uint rodVersion, uint rodSize);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint SetPerTcp6ConnectionEStats(ref MIB_TCP6ROW row, int estatsType,
+        ref byte rw, uint rwVersion, uint rwSize, uint offset);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetPerTcp6ConnectionEStats(ref MIB_TCP6ROW row, int estatsType,
+        IntPtr rw, uint rwVersion, uint rwSize, IntPtr ros, uint rosVersion, uint rosSize,
+        IntPtr rod, uint rodVersion, uint rodSize);
+
+    private Dictionary<string, ulong> _tcpPrev = new(StringComparer.OrdinalIgnoreCase);
+    private bool _tcpHasBaseline;
+
+    /// <summary>读取当前所有已建立 TCP 连接的累计收发字节（IPv4/IPv6，按连接四元组标识）。</summary>
+    private Dictionary<string, (int Pid, ulong Bytes)> ReadTcpConnectionTotals()
+    {
+        var map = new Dictionary<string, (int Pid, ulong Bytes)>(StringComparer.OrdinalIgnoreCase);
+        try { ReadTcp4(map); } catch { }
+        try { ReadTcp6(map); } catch { }
+        return map;
+    }
+
+    private static IntPtr GetTcpTable(int af, int tableClass, out int rowCount, out int rowSize)
+    {
+        rowCount = 0;
+        rowSize = af == 2 ? 24 : 56;
+        int size = 0;
+        uint r = GetExtendedTcpTable(IntPtr.Zero, ref size, false, af, tableClass, 0);
+        if (size <= 0) return IntPtr.Zero;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var buf = Marshal.AllocHGlobal(size);
+            r = GetExtendedTcpTable(buf, ref size, false, af, tableClass, 0);
+            if (r == 0)
+            {
+                rowCount = Marshal.ReadInt32(buf);
+                return buf;
+            }
+            Marshal.FreeHGlobal(buf);
+            if (r != 122) break; // ERROR_INSUFFICIENT_BUFFER 时用新 size 重试
+        }
+        return IntPtr.Zero;
+    }
+
+    private void ReadTcp4(Dictionary<string, (int Pid, ulong Bytes)> map)
+    {
+        var buf = GetTcpTable(2, 5, out int count, out int rowSize);
+        if (buf == IntPtr.Zero) return;
+        int rodSize = Marshal.SizeOf<TCP_ESTATS_DATA_ROD_V0>();
+        var rod = Marshal.AllocHGlobal(rodSize);
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                int off = 4 + i * rowSize;
+                uint state = (uint)Marshal.ReadInt32(buf, off);
+                if (state != 5) continue; // ESTABLISHED
+                var row = new MIB_TCPROW
+                {
+                    State = state,
+                    LocalAddr = (uint)Marshal.ReadInt32(buf, off + 4),
+                    LocalPort = (uint)Marshal.ReadInt32(buf, off + 8),
+                    RemoteAddr = (uint)Marshal.ReadInt32(buf, off + 12),
+                    RemotePort = (uint)Marshal.ReadInt32(buf, off + 16)
+                };
+                int pid = Marshal.ReadInt32(buf, off + 20);
+                if (pid <= 0) continue;
+                byte en = 1;
+                if (SetPerTcpConnectionEStats(ref row, 1, ref en, 0, 1, 0) != 0) continue;
+                uint gr = GetPerTcpConnectionEStats(ref row, 1, IntPtr.Zero, 0, 0, IntPtr.Zero, 0, 0,
+                    rod, 0, (uint)rodSize);
+                if (gr != 0) continue;
+                var data = Marshal.PtrToStructure<TCP_ESTATS_DATA_ROD_V0>(rod);
+                ulong bytes = data.DataBytesIn + data.DataBytesOut;
+                if (bytes == 0) continue;
+                string key = $"4:{row.LocalAddr:X8}:{row.LocalPort:X8}:{row.RemoteAddr:X8}:{row.RemotePort:X8}";
+                map[key] = (pid, bytes);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(rod);
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    private void ReadTcp6(Dictionary<string, (int Pid, ulong Bytes)> map)
+    {
+        var buf = GetTcpTable(23, 5, out int count, out int rowSize);
+        if (buf == IntPtr.Zero) return;
+        int rodSize = Marshal.SizeOf<TCP_ESTATS_DATA_ROD_V0>();
+        var rod = Marshal.AllocHGlobal(rodSize);
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                int off = 4 + i * rowSize;
+                uint state = (uint)Marshal.ReadInt32(buf, off + 48);
+                if (state != 5) continue;
+                var row = new MIB_TCP6ROW
+                {
+                    LocalAddr0 = (ulong)Marshal.ReadInt64(buf, off),
+                    LocalAddr1 = (ulong)Marshal.ReadInt64(buf, off + 8),
+                    LocalScope = (uint)Marshal.ReadInt32(buf, off + 16),
+                    LocalPort = (uint)Marshal.ReadInt32(buf, off + 20),
+                    RemoteAddr0 = (ulong)Marshal.ReadInt64(buf, off + 24),
+                    RemoteAddr1 = (ulong)Marshal.ReadInt64(buf, off + 32),
+                    RemoteScope = (uint)Marshal.ReadInt32(buf, off + 40),
+                    RemotePort = (uint)Marshal.ReadInt32(buf, off + 44),
+                    State = state
+                };
+                int pid = Marshal.ReadInt32(buf, off + 52);
+                if (pid <= 0) continue;
+                byte en = 1;
+                if (SetPerTcp6ConnectionEStats(ref row, 1, ref en, 0, 1, 0) != 0) continue;
+                uint gr = GetPerTcp6ConnectionEStats(ref row, 1, IntPtr.Zero, 0, 0, IntPtr.Zero, 0, 0,
+                    rod, 0, (uint)rodSize);
+                if (gr != 0) continue;
+                var data = Marshal.PtrToStructure<TCP_ESTATS_DATA_ROD_V0>(rod);
+                ulong bytes = data.DataBytesIn + data.DataBytesOut;
+                if (bytes == 0) continue;
+                string key = $"6:{row.LocalAddr0:X16}:{row.LocalAddr1:X16}:{row.LocalPort:X8}:{row.RemoteAddr0:X16}:{row.RemoteAddr1:X16}:{row.RemotePort:X8}";
+                map[key] = (pid, bytes);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(rod);
+            Marshal.FreeHGlobal(buf);
+        }
+    }
 
     private sealed class ProcSample
     {
@@ -516,6 +705,38 @@ public sealed class FanService : IDisposable
                 diskBpsFiltered[kv.Key] = kv.Value;
             }
 
+            // 网络：基于 TCP ESTATS 的按连接累计字节差分，按进程聚合；UDP/QUIC 暂不计入。
+            var tcpNow = ReadTcpConnectionTotals();
+            var netBps = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            double netTotalBps = 0;
+            if (_tcpHasBaseline && dt > 0)
+            {
+                foreach (var kv in tcpNow)
+                {
+                    _tcpPrev.TryGetValue(kv.Key, out ulong prev);
+                    ulong delta = kv.Value.Bytes >= prev ? kv.Value.Bytes - prev : kv.Value.Bytes;
+                    if (delta == 0) continue;
+                    double bps = delta / dt;
+                    netTotalBps += bps;
+                    if (pidNames.TryGetValue(kv.Value.Pid, out string pname))
+                    {
+                        netBps.TryGetValue(pname, out double nv);
+                        netBps[pname] = nv + bps;
+                    }
+                }
+            }
+            _tcpPrev.Clear();
+            foreach (var kv in tcpNow) _tcpPrev[kv.Key] = kv.Value.Bytes;
+            _tcpHasBaseline = true;
+            var netPct = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var netBpsFiltered = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in netBps)
+            {
+                if (kv.Value < 512) continue;
+                netPct[kv.Key] = netTotalBps > 0 ? kv.Value / netTotalBps * 100.0 : 0;
+                netBpsFiltered[kv.Key] = kv.Value;
+            }
+
             // 功率：用 CPU/GPU 占比对处理器与显卡实时功耗做估算
             double cpuW = snap.CpuPower ?? 0;
             double gpuW = snap.GpuPower ?? 0;
@@ -542,6 +763,7 @@ public sealed class FanService : IDisposable
             var topMem = TopN(memPct, memGb, 0.05);
             var topDisk = TopN(diskPct, diskBpsFiltered, 0.05);
             var topPower = TopN(powerPct, powerW, 0.05);
+            var topNet = TopN(netPct, netBpsFiltered, 0.05);
 
             // 温度页：按进程的 CPU/GPU 峰值负载排序，同时保留两路明细供提示框显示。
             var loadPct = new Dictionary<string, (double Cpu, double Gpu)>(StringComparer.OrdinalIgnoreCase);
@@ -570,6 +792,7 @@ public sealed class FanService : IDisposable
             _topCpuProcess = topCpu.FirstOrDefault()?.Name;
             _topGpuProcess = topGpu.FirstOrDefault()?.Name;
             _topMemProcess = topMem.FirstOrDefault()?.Name;
+            snap.TopNetProcess = topNet.FirstOrDefault()?.Name;
 
             // 读取/写入当前第一名仍按各自方向统计（用于状态文件兼容）
             static string TopOne(Dictionary<string, double> map, double min)
@@ -600,7 +823,8 @@ public sealed class FanService : IDisposable
                     Mem = topMem,
                     Disk = topDisk,
                     Power = topPower,
-                    Load = topLoad
+                    Load = topLoad,
+                    Net = topNet
                 };
                 lock (_rankLock)
                 {
@@ -636,6 +860,7 @@ public sealed class FanService : IDisposable
                     "mem" => smp.Mem,
                     "disk" => smp.Disk,
                     "power" => smp.Power,
+                    "net" => smp.Net,
                     "load" or "temp" => smp.Load,
                     _ => null
                 };
@@ -658,6 +883,7 @@ public sealed class FanService : IDisposable
             double a = kv.Value.Amount / elapsed;
             if ((metric == "cpu" || metric == "gpu" || metric == "mem" || metric == "power" || metric == "load" || metric == "temp") && v < 0.05) continue;
             if (metric == "disk" && a < 512) continue;
+            if (metric == "net" && a < 512) continue;
             res.Add(new ProcRankEntry
             {
                 Name = kv.Key,
@@ -670,6 +896,46 @@ public sealed class FanService : IDisposable
         return res
             .OrderByDescending(e => e.Value)
             .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(5)
+            .ToList();
+    }
+
+    /// <summary>返回距离指定 UTC 时刻最近一次采样的 TOP5（用于点击走势图回看当时进程）。</summary>
+    public List<ProcRankEntry> GetProcessRankingAt(string metric, DateTime utcCenter)
+    {
+        ProcRankSample best = null;
+        double bestDiff = double.MaxValue;
+        lock (_rankLock)
+        {
+            foreach (var smp in _rankHistory)
+            {
+                double diff = Math.Abs((smp.Time - utcCenter).TotalSeconds);
+                if (diff < bestDiff) { bestDiff = diff; best = smp; }
+            }
+        }
+        if (best == null || bestDiff > 8) return new List<ProcRankEntry>();
+        var list = metric switch
+        {
+            "cpu" => best.Cpu,
+            "gpu" => best.Gpu,
+            "mem" => best.Mem,
+            "disk" => best.Disk,
+            "power" => best.Power,
+            "net" => best.Net,
+            "load" or "temp" => best.Load,
+            _ => null
+        };
+        if (list == null) return new List<ProcRankEntry>();
+        return list
+            .Where(e => e != null && !string.IsNullOrEmpty(e.Name))
+            .Select(e => new ProcRankEntry
+            {
+                Name = e.Name,
+                Value = e.Value,
+                Amount = e.Amount,
+                CpuPct = e.CpuPct,
+                GpuPct = e.GpuPct
+            })
             .Take(5)
             .ToList();
     }
