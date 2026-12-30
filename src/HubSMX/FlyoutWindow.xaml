@@ -527,13 +527,6 @@
                         </Border>
                         <Border Style="{StaticResource CardBorder}" Padding="12,4">
                             <StackPanel>
-                                <DockPanel Height="38">
-                                    <Button x:Name="SetHover" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="开" Click="SetHover_Click"/>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="鼠标悬停托盘图标展开面板" FontSize="12"/>
-                                    </StackPanel>
-                                </DockPanel>
-                                <Border Height="1" Background="{StaticResource LineB}"/>
                                 <DockPanel Height="42">
                                     <Button x:Name="SetFullDash" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="关" Click="SetFullDash_Click"/>
                                     <StackPanel VerticalAlignment="Center">
@@ -553,6 +546,13 @@
                                         <TextBlock Text="鼠标穿透" FontSize="12" VerticalAlignment="Center"/>
                                     </DockPanel>
                                 </StackPanel>
+                                <Border Height="1" Background="{StaticResource LineB}"/>
+                                <DockPanel Height="38">
+                                    <Button x:Name="SetHover" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="开" Click="SetHover_Click"/>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="鼠标悬停托盘图标展开面板" FontSize="12"/>
+                                    </StackPanel>
+                                </DockPanel>
                                 <Border Height="1" Background="{StaticResource LineB}"/>
                                 <DockPanel Height="42">
                                     <Button x:Name="SetStrip" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="开" Click="SetStrip_Click"/>
