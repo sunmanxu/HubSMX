@@ -78,6 +78,7 @@ public sealed class SensorSnapshot
     public double? NetDownBps;
     // 当前资源占用最高的进程（按进程名聚合）
     public string TopCpuProcess;
+    public string TopGpuProcess;
     public string TopMemProcess;
     public string TopDiskReadProcess;
     public string TopDiskWriteProcess;
@@ -95,6 +96,7 @@ public sealed class SensorSnapshot
     public double[] DiskWriteTrend;
     public double[] MemTrend;
     public double[] CpuLoadTrend;
+    public double[] GpuLoadTrend;
 
     public List<ChannelView> Channels = new();
     public Dictionary<string, double?> TempsByKey = new();
@@ -103,6 +105,29 @@ public sealed class SensorSnapshot
     
     public bool BoostActive;
     public int BoostRemainingSec;
+}
+
+/// <summary>进程活跃度排行项。Value 为百分比/占比，Amount 为辅助量（GB、B/s、W）。</summary>
+public sealed class ProcRankEntry
+{
+    public string Name;
+    public double Value;
+    public double Amount;
+    public double CpuPct;
+    public double GpuPct;
+}
+
+/// <summary>单次进程采样记录的前五名（只保留 TOP5，按时间窗口滚动聚合）。</summary>
+public sealed class ProcRankSample
+{
+    public DateTime Time;
+    public double Dt;
+    public List<ProcRankEntry> Cpu = new();
+    public List<ProcRankEntry> Gpu = new();
+    public List<ProcRankEntry> Mem = new();
+    public List<ProcRankEntry> Disk = new();
+    public List<ProcRankEntry> Power = new();
+    public List<ProcRankEntry> Load = new();
 }
 
 public sealed class FanService : IDisposable
@@ -173,6 +198,43 @@ public sealed class FanService : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetProcessIoCounters(IntPtr hProcess, out IO_COUNTERS io);
 
+    // ---- PDH：按进程读取 GPU 引擎占用 ----
+    private const uint PDH_FMT_DOUBLE = 0x00000200;
+    private const uint PDH_MORE_DATA = 0x800007D2;
+
+    [StructLayout(LayoutKind.Explicit, Size = 16)]
+    private struct PDH_FMT_COUNTERVALUE
+    {
+        [FieldOffset(0)] public uint CStatus;
+        [FieldOffset(8)] public double DoubleValue;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PDH_FMT_COUNTERVALUE_ITEM
+    {
+        public IntPtr SzName;
+        public PDH_FMT_COUNTERVALUE FmtValue;
+    }
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhOpenQueryW(string dataSource, IntPtr userData, out IntPtr query);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhAddEnglishCounterW(IntPtr query, string fullCounterPath, IntPtr userData, out IntPtr counter);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhAddCounterW(IntPtr query, string fullCounterPath, IntPtr userData, out IntPtr counter);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCollectQueryData(IntPtr query);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhGetFormattedCounterArrayW(IntPtr counter, uint format, ref uint bufferSize,
+        out uint itemCount, IntPtr buffer);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCloseQuery(IntPtr query);
+
     private sealed class ProcSample
     {
         public long CpuTicks;
@@ -183,9 +245,21 @@ public sealed class FanService : IDisposable
     private readonly Dictionary<int, ProcSample> _prevProc = new();
     private DateTime _procSampleAt = DateTime.MinValue;
     private string _topCpuProcess;
+    private string _topGpuProcess;
     private string _topMemProcess;
     private string _topDiskReadProcess;
     private string _topDiskWriteProcess;
+
+    private readonly object _rankLock = new();
+    private readonly List<ProcRankSample> _rankHistory = new();
+    private const int RankHistoryMinutes = 62;
+
+    private IntPtr _gpuQuery = IntPtr.Zero;
+    private IntPtr _gpuCounter = IntPtr.Zero;
+    private bool _gpuPdhReady;
+    private bool _gpuPdhFailed;
+    private bool _gpuPdhPrimed;
+
     private static readonly JsonSerializerOptions StatusJsonOptions = new() { WriteIndented = true };
 
     private static bool TryReadWindowsMemory(out double physUsedGB, out double physTotalGB,
@@ -215,17 +289,124 @@ public sealed class FanService : IDisposable
         }
     }
 
-    /// <summary>采样各进程 CPU / 内存 / 磁盘读写增量，汇总同名进程并取最高者。</summary>
+    private void EnsureGpuCounter()
+    {
+        if (_gpuPdhReady || _gpuPdhFailed) return;
+        try
+        {
+            uint st = PdhOpenQueryW(null, IntPtr.Zero, out _gpuQuery);
+            if (st != 0)
+            {
+                _gpuPdhFailed = true;
+                return;
+            }
+            st = PdhAddEnglishCounterW(_gpuQuery, "\\GPU Engine(*)\\Utilization Percentage", IntPtr.Zero, out _gpuCounter);
+            if (st != 0)
+                st = PdhAddCounterW(_gpuQuery, "\\GPU Engine(*)\\Utilization Percentage", IntPtr.Zero, out _gpuCounter);
+            if (st != 0)
+            {
+                PdhCloseQuery(_gpuQuery);
+                _gpuQuery = IntPtr.Zero;
+                _gpuPdhFailed = true;
+                return;
+            }
+            _gpuPdhReady = true;
+        }
+        catch
+        {
+            _gpuPdhFailed = true;
+        }
+    }
+
+    private static int ParseGpuPid(string instance)
+    {
+        if (string.IsNullOrEmpty(instance)) return 0;
+        const string key = "pid_";
+        int i = instance.IndexOf(key, StringComparison.OrdinalIgnoreCase);
+        if (i < 0) return 0;
+        i += key.Length;
+        int j = i;
+        while (j < instance.Length && char.IsDigit(instance[j])) j++;
+        if (j == i) return 0;
+        return int.TryParse(instance.AsSpan(i, j - i), out int pid) ? pid : 0;
+    }
+
+    /// <summary>读取 Windows GPU Engine 计数器，按 PID 汇总各引擎占用（0–100）。</summary>
+    private Dictionary<int, double> ReadGpuByPid()
+    {
+        var map = new Dictionary<int, double>();
+        EnsureGpuCounter();
+        if (!_gpuPdhReady) return map;
+        if (!_gpuPdhPrimed)
+        {
+            PdhCollectQueryData(_gpuQuery);
+            _gpuPdhPrimed = true;
+            return map;
+        }
+        if (PdhCollectQueryData(_gpuQuery) != 0) return map;
+
+        uint size = 0, count = 0;
+        uint st = PdhGetFormattedCounterArrayW(_gpuCounter, PDH_FMT_DOUBLE, ref size, out count, IntPtr.Zero);
+        if (st != PDH_MORE_DATA || size == 0) return map;
+
+        IntPtr buf = Marshal.AllocHGlobal((int)size);
+        try
+        {
+            st = PdhGetFormattedCounterArrayW(_gpuCounter, PDH_FMT_DOUBLE, ref size, out count, buf);
+            if (st != 0 || count == 0) return map;
+            int stride = Marshal.SizeOf<PDH_FMT_COUNTERVALUE_ITEM>();
+            for (uint i = 0; i < count; i++)
+            {
+                var item = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM>(
+                    IntPtr.Add(buf, checked((int)(i * (uint)stride))));
+                uint cs = item.FmtValue.CStatus;
+                if (cs != 0 && cs != 1) continue;
+                double val = item.FmtValue.DoubleValue;
+                if (double.IsNaN(val) || double.IsInfinity(val) || val <= 0 || val > 1000) continue;
+                string inst = item.SzName == IntPtr.Zero ? null : Marshal.PtrToStringUni(item.SzName);
+                int pid = ParseGpuPid(inst);
+                if (pid <= 0) continue;
+                map.TryGetValue(pid, out double cur);
+                map[pid] = cur + val;
+            }
+        }
+        catch { }
+        finally { Marshal.FreeHGlobal(buf); }
+        return map;
+    }
+
+    private static List<ProcRankEntry> TopN(Dictionary<string, double> values,
+        Dictionary<string, double> amounts, double minValue, int max = 5)
+    {
+        var list = new List<ProcRankEntry>();
+        if (values == null) return list;
+        foreach (var kv in values)
+        {
+            if (double.IsNaN(kv.Value) || double.IsInfinity(kv.Value) || kv.Value < minValue) continue;
+            double amt = 0;
+            if (amounts != null) amounts.TryGetValue(kv.Key, out amt);
+            list.Add(new ProcRankEntry { Name = kv.Key, Value = kv.Value, Amount = amt });
+        }
+        return list
+            .OrderByDescending(e => e.Value)
+            .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(max)
+            .ToList();
+    }
+
+    /// <summary>采样各进程 CPU / GPU / 内存 / 磁盘读写 / 估算功耗，保留 TOP5 滚动记录。</summary>
     private void SampleTopProcesses(SensorSnapshot snap, DateTime now)
     {
         try
         {
             double dt = _procSampleAt == DateTime.MinValue ? 0 : (now - _procSampleAt).TotalSeconds;
-            var cpu = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-            var mem = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-            var read = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-            var write = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            if (dt > 5) dt = 5; // 休眠/长暂停后不拉低平均值
+            var cpuSec = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var memBytesMap = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var readMap = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var writeMap = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
             var next = new Dictionary<int, ProcSample>();
+            var pidNames = new Dictionary<int, string>();
 
             foreach (var p in Process.GetProcesses())
             {
@@ -234,6 +415,7 @@ public sealed class FanService : IDisposable
                     if (p.Id == 0) continue; // System Idle Process
                     string name = p.ProcessName;
                     if (string.IsNullOrWhiteSpace(name)) continue;
+                    pidNames[p.Id] = name;
 
                     long cpuTicks = 0;
                     try { cpuTicks = p.TotalProcessorTime.Ticks; } catch { }
@@ -252,8 +434,8 @@ public sealed class FanService : IDisposable
 
                     if (memBytes > 0)
                     {
-                        mem.TryGetValue(name, out double mv);
-                        mem[name] = mv + memBytes;
+                        memBytesMap.TryGetValue(name, out double mv);
+                        memBytesMap[name] = mv + memBytes;
                     }
 
                     if (dt > 0 && _prevProc.TryGetValue(p.Id, out var prev))
@@ -261,20 +443,20 @@ public sealed class FanService : IDisposable
                         double dCpu = Math.Max(0, (cpuTicks - prev.CpuTicks) / 10000000.0);
                         if (dCpu > 0.0001)
                         {
-                            cpu.TryGetValue(name, out double cv);
-                            cpu[name] = cv + dCpu;
+                            cpuSec.TryGetValue(name, out double cv);
+                            cpuSec[name] = cv + dCpu;
                         }
                         if (readBytes > prev.Read)
                         {
                             double rBps = (readBytes - prev.Read) / dt;
-                            read.TryGetValue(name, out double rv);
-                            read[name] = rv + rBps;
+                            readMap.TryGetValue(name, out double rv);
+                            readMap[name] = rv + rBps;
                         }
                         if (writeBytes > prev.Write)
                         {
                             double wBps = (writeBytes - prev.Write) / dt;
-                            write.TryGetValue(name, out double wv);
-                            write[name] = wv + wBps;
+                            writeMap.TryGetValue(name, out double wv);
+                            writeMap[name] = wv + wBps;
                         }
                     }
 
@@ -287,28 +469,209 @@ public sealed class FanService : IDisposable
             _prevProc.Clear();
             foreach (var kv in next) _prevProc[kv.Key] = kv.Value;
 
-            static string Top(Dictionary<string, double> map, double min)
+            // CPU：换算成占系统总 CPU 的百分比（与任务管理器口径一致）
+            int cores = Math.Max(1, Environment.ProcessorCount);
+            var cpuPct = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            if (dt > 0)
+            {
+                foreach (var kv in cpuSec)
+                    cpuPct[kv.Key] = Math.Clamp(kv.Value / dt / cores * 100.0, 0, 100);
+            }
+
+            // GPU：按 PID 汇总引擎占用，再按进程名聚合
+            var gpuPct = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var gpuByPid = ReadGpuByPid();
+            foreach (var kv in gpuByPid)
+            {
+                if (!pidNames.TryGetValue(kv.Key, out string pname)) continue;
+                gpuPct.TryGetValue(pname, out double gv);
+                gpuPct[pname] = Math.Min(100, gv + Math.Min(100, kv.Value));
+            }
+
+            // 内存：占物理内存百分比
+            double totalMemBytes = Math.Max(1, (snap.MemTotalGB ?? 0) * 1024.0 * 1024.0 * 1024.0);
+            var memPct = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var memGb = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in memBytesMap)
+            {
+                memPct[kv.Key] = Math.Clamp(kv.Value / totalMemBytes * 100.0, 0, 100);
+                memGb[kv.Key] = kv.Value / (1024.0 * 1024.0 * 1024.0);
+            }
+
+            // 磁盘：进程读写速率，占比按所有进程合计吞吐计算
+            var diskBps = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in readMap) diskBps[kv.Key] = kv.Value;
+            foreach (var kv in writeMap)
+            {
+                diskBps.TryGetValue(kv.Key, out double dv);
+                diskBps[kv.Key] = dv + kv.Value;
+            }
+            double totalDiskBps = diskBps.Values.Sum();
+            var diskPct = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var diskBpsFiltered = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in diskBps)
+            {
+                if (kv.Value < 512) continue;
+                diskPct[kv.Key] = totalDiskBps > 0 ? kv.Value / totalDiskBps * 100.0 : 0;
+                diskBpsFiltered[kv.Key] = kv.Value;
+            }
+
+            // 功率：用 CPU/GPU 占比对处理器与显卡实时功耗做估算
+            double cpuW = snap.CpuPower ?? 0;
+            double gpuW = snap.GpuPower ?? 0;
+            double totalW = cpuW + gpuW;
+            var powerPct = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var powerW = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            if (totalW > 0)
+            {
+                var names = new HashSet<string>(cpuPct.Keys, StringComparer.OrdinalIgnoreCase);
+                foreach (var k in gpuPct.Keys) names.Add(k);
+                foreach (var name in names)
+                {
+                    cpuPct.TryGetValue(name, out double cp);
+                    gpuPct.TryGetValue(name, out double gp);
+                    double est = cpuW * (cp / 100.0) + gpuW * (gp / 100.0);
+                    if (est <= 0) continue;
+                    powerW[name] = est;
+                    powerPct[name] = Math.Clamp(est / totalW * 100.0, 0, 100);
+                }
+            }
+
+            var topCpu = TopN(cpuPct, null, 0.05);
+            var topGpu = TopN(gpuPct, null, 0.05);
+            var topMem = TopN(memPct, memGb, 0.05);
+            var topDisk = TopN(diskPct, diskBpsFiltered, 0.05);
+            var topPower = TopN(powerPct, powerW, 0.05);
+
+            // 温度页：按进程的 CPU/GPU 峰值负载排序，同时保留两路明细供提示框显示。
+            var loadPct = new Dictionary<string, (double Cpu, double Gpu)>(StringComparer.OrdinalIgnoreCase);
+            var loadNames = new HashSet<string>(cpuPct.Keys, StringComparer.OrdinalIgnoreCase);
+            foreach (var k in gpuPct.Keys) loadNames.Add(k);
+            foreach (var name in loadNames)
+            {
+                cpuPct.TryGetValue(name, out double cp);
+                gpuPct.TryGetValue(name, out double gp);
+                if (Math.Max(cp, gp) < 0.05) continue;
+                loadPct[name] = (cp, gp);
+            }
+            var topLoad = loadPct
+                .Select(kv => new ProcRankEntry
+                {
+                    Name = kv.Key,
+                    Value = Math.Max(kv.Value.Cpu, kv.Value.Gpu),
+                    CpuPct = kv.Value.Cpu,
+                    GpuPct = kv.Value.Gpu
+                })
+                .OrderByDescending(e => e.Value)
+                .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+                .Take(5)
+                .ToList();
+
+            _topCpuProcess = topCpu.FirstOrDefault()?.Name;
+            _topGpuProcess = topGpu.FirstOrDefault()?.Name;
+            _topMemProcess = topMem.FirstOrDefault()?.Name;
+
+            // 读取/写入当前第一名仍按各自方向统计（用于状态文件兼容）
+            static string TopOne(Dictionary<string, double> map, double min)
             {
                 string best = null;
                 double bv = min;
                 foreach (var kv in map)
-                {
                     if (kv.Value > bv) { bv = kv.Value; best = kv.Key; }
-                }
                 return best;
             }
+            _topDiskReadProcess = TopOne(readMap, 1024);
+            _topDiskWriteProcess = TopOne(writeMap, 1024);
 
-            _topCpuProcess = Top(cpu, 0.005);
-            _topMemProcess = Top(mem, 1);
-            _topDiskReadProcess = Top(read, 1024);
-            _topDiskWriteProcess = Top(write, 1024);
             snap.TopCpuProcess = _topCpuProcess;
+            snap.TopGpuProcess = _topGpuProcess;
             snap.TopMemProcess = _topMemProcess;
             snap.TopDiskReadProcess = _topDiskReadProcess;
             snap.TopDiskWriteProcess = _topDiskWriteProcess;
+
+            if (dt > 0)
+            {
+                var rank = new ProcRankSample
+                {
+                    Time = now,
+                    Dt = dt,
+                    Cpu = topCpu,
+                    Gpu = topGpu,
+                    Mem = topMem,
+                    Disk = topDisk,
+                    Power = topPower,
+                    Load = topLoad
+                };
+                lock (_rankLock)
+                {
+                    _rankHistory.Add(rank);
+                    var cut = now.AddMinutes(-RankHistoryMinutes);
+                    int drop = 0;
+                    while (drop < _rankHistory.Count && _rankHistory[drop].Time < cut) drop++;
+                    if (drop > 0) _rankHistory.RemoveRange(0, drop);
+                }
+            }
             _procSampleAt = now;
         }
         catch { }
+    }
+
+    /// <summary>按所选时间窗口汇总 TOP5 排行的平均占用/占比。</summary>
+    public List<ProcRankEntry> GetProcessRanking(string metric, int minutes)
+    {
+        int mins = minutes <= 10 ? 10 : minutes <= 30 ? 30 : 60;
+        var since = DateTime.UtcNow.AddMinutes(-mins);
+        var acc = new Dictionary<string, (double Value, double Amount, double Cpu, double Gpu)>(StringComparer.OrdinalIgnoreCase);
+        double elapsed = 0;
+        lock (_rankLock)
+        {
+            for (int i = _rankHistory.Count - 1; i >= 0; i--)
+            {
+                var smp = _rankHistory[i];
+                if (smp.Time < since) break;
+                var list = metric switch
+                {
+                    "cpu" => smp.Cpu,
+                    "gpu" => smp.Gpu,
+                    "mem" => smp.Mem,
+                    "disk" => smp.Disk,
+                    "power" => smp.Power,
+                    "load" or "temp" => smp.Load,
+                    _ => null
+                };
+                if (list == null) continue;
+                elapsed += smp.Dt;
+                foreach (var e in list)
+                {
+                    if (string.IsNullOrEmpty(e.Name)) continue;
+                    acc.TryGetValue(e.Name, out var cur);
+                    acc[e.Name] = (cur.Value + e.Value * smp.Dt, cur.Amount + e.Amount * smp.Dt,
+                        cur.Cpu + e.CpuPct * smp.Dt, cur.Gpu + e.GpuPct * smp.Dt);
+                }
+            }
+        }
+        if (elapsed <= 0.2) return new List<ProcRankEntry>();
+        var res = new List<ProcRankEntry>();
+        foreach (var kv in acc)
+        {
+            double v = kv.Value.Value / elapsed;
+            double a = kv.Value.Amount / elapsed;
+            if ((metric == "cpu" || metric == "gpu" || metric == "mem" || metric == "power" || metric == "load" || metric == "temp") && v < 0.05) continue;
+            if (metric == "disk" && a < 512) continue;
+            res.Add(new ProcRankEntry
+            {
+                Name = kv.Key,
+                Value = v,
+                Amount = a,
+                CpuPct = kv.Value.Cpu / elapsed,
+                GpuPct = kv.Value.Gpu / elapsed
+            });
+        }
+        return res
+            .OrderByDescending(e => e.Value)
+            .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(5)
+            .ToList();
     }
 
     private readonly AppConfig _cfg;

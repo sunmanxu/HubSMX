@@ -377,6 +377,7 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <DockPanel Grid.Row="0">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -402,6 +403,16 @@
                                 <Button x:Name="BtnChartMem" Style="{StaticResource ChipBtn}" Content="内存" Height="20" FontSize="9.5" Padding="8,0" Click="ChartTab_Click" Tag="mem"/>
                             </StackPanel>
                             <local:HistoryChart x:Name="ChartTemp" Grid.Row="2" Height="92" Margin="0,3,0,0"/>
+                            <StackPanel x:Name="ChartRankPanel" Grid.Row="3" Margin="0,6,0,1">
+                                <DockPanel Margin="0,0,0,2">
+                                    <TextBlock x:Name="TxtChartRankScope" DockPanel.Dock="Right" Text="" FontSize="8.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock x:Name="TxtChartRankTitle" Text="进程排行 Top5" FontSize="9.5" Foreground="{StaticResource SubB}" FontWeight="SemiBold"/>
+                                    </StackPanel>
+                                </DockPanel>
+                                <StackPanel x:Name="ChartRankList"/>
+                                <TextBlock x:Name="TxtChartRankEmpty" Text="正在采样进程数据…" FontSize="9" Foreground="{StaticResource DimB}" Margin="2,3,0,2" Visibility="Collapsed"/>
+                            </StackPanel>
                         </Grid>
                     </Border>
 

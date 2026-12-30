@@ -73,6 +73,11 @@ public partial class FlyoutWindow : Window
     private readonly Dictionary<int, Button> _chartRangeButtons = new();
     private string _chartMode = "temp";
     private int _chartMinutes = 10;
+    private readonly Grid[] _rankRows = new Grid[5];
+    private readonly Border[] _rankBadges = new Border[5];
+    private readonly TextBlock[] _rankNumbers = new TextBlock[5];
+    private readonly TextBlock[] _rankNames = new TextBlock[5];
+    private readonly TextBlock[] _rankValues = new TextBlock[5];
     private bool _isInside;
     private DateTime _lastInside = DateTime.MinValue;
     private DateTime _lastTrayHover = DateTime.MinValue;
@@ -232,6 +237,7 @@ public partial class FlyoutWindow : Window
         _chartRangeButtons[60] = BtnRange60;
         _chartMinutes = NormalizeChartMinutes(_cfg.ChartMinutes);
         _chartMode = NormalizeChartMode(_cfg.ChartMode);
+        InitChartRankingUi();
         ApplyChartRangeUi();
         UpdateChartTabs();
         InitSettingsUi();
@@ -1335,7 +1341,6 @@ public partial class FlyoutWindow : Window
         switch (_chartMode)
         {
             case "power":
-                ChartTemp.HoverProcessA = string.IsNullOrEmpty(s.TopCpuProcess) ? null : $"占用最高  {s.TopCpuProcess}";
                 ChartTemp.AutoScale = true;
                 ChartTemp.AutoStep = 20;
                 ChartTemp.TempTicks = false;
@@ -1366,8 +1371,6 @@ public partial class FlyoutWindow : Window
                 SetChartLegend(true, "上传", UiPalette.Accent, true, "下载", UiPalette.Ok);
                 break;
             case "disk":
-                ChartTemp.HoverProcessA = string.IsNullOrEmpty(s.TopDiskReadProcess) ? null : $"读取最高  {s.TopDiskReadProcess}";
-                ChartTemp.HoverProcessB = string.IsNullOrEmpty(s.TopDiskWriteProcess) ? null : $"写入最高  {s.TopDiskWriteProcess}";
                 ChartTemp.AutoScale = true;
                 ChartTemp.AutoStep = 0;
                 ChartTemp.TempTicks = false;
@@ -1381,7 +1384,6 @@ public partial class FlyoutWindow : Window
                 SetChartLegend(true, "读取", UiPalette.Purple, true, "写入", UiPalette.Warn);
                 break;
             case "mem":
-                ChartTemp.HoverProcessA = string.IsNullOrEmpty(s.TopMemProcess) ? null : $"内存最高  {s.TopMemProcess}";
                 ChartTemp.AutoScale = false;
                 ChartTemp.AutoStep = 0;
                 ChartTemp.MinY = 0;
@@ -1397,7 +1399,6 @@ public partial class FlyoutWindow : Window
                 break;
             case "temp":
             default:
-                ChartTemp.HoverProcessA = string.IsNullOrEmpty(s.TopCpuProcess) ? null : $"占用最高  {s.TopCpuProcess}";
                 ChartTemp.AutoScale = false;
                 ChartTemp.AutoStep = 0;
                 ChartTemp.MinY = 20;
@@ -1412,6 +1413,169 @@ public partial class FlyoutWindow : Window
                 ChartTemp.Set(s.CpuTrend, s.GpuTrend);
                 SetChartLegend(true, "CPU", UiPalette.Accent, true, "GPU", UiPalette.Ok);
                 break;
+        }
+        UpdateChartRanking();
+    }
+
+    private void InitChartRankingUi()
+    {
+        ChartRankList.Children.Clear();
+        for (int i = 0; i < 5; i++)
+        {
+            var row = new Grid
+            {
+                Height = 17,
+                Margin = new Thickness(0, 0, 0, 1),
+                Background = Brushes.Transparent
+            };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(21) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var badge = new Border
+            {
+                Width = 16,
+                Height = 14,
+                CornerRadius = new CornerRadius(3),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = UiPalette.Frozen("#1B2736")
+            };
+            var num = new TextBlock
+            {
+                FontSize = 8.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiPalette.Dim,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Text = (i + 1).ToString()
+            };
+            badge.Child = num;
+            Grid.SetColumn(badge, 0);
+            row.Children.Add(badge);
+
+            var name = new TextBlock
+            {
+                FontSize = 9.5,
+                Foreground = UiPalette.Sub,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            Grid.SetColumn(name, 1);
+            row.Children.Add(name);
+
+            var value = new TextBlock
+            {
+                FontSize = 9.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiPalette.Sub,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            Grid.SetColumn(value, 2);
+            row.Children.Add(value);
+
+            _rankRows[i] = row;
+            _rankBadges[i] = badge;
+            _rankNumbers[i] = num;
+            _rankNames[i] = name;
+            _rankValues[i] = value;
+            ChartRankList.Children.Add(row);
+        }
+    }
+
+    private void UpdateChartRanking()
+    {
+        string metric = _chartMode switch
+        {
+            "temp" => "load",
+            "power" => "power",
+            "disk" => "disk",
+            "mem" => "mem",
+            _ => null
+        };
+        if (metric == null)
+        {
+            ChartRankPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+        ChartRankPanel.Visibility = Visibility.Visible;
+        TxtChartRankTitle.Text = metric switch
+        {
+            "load" => "CPU / GPU 负载 Top5",
+            "power" => "功耗估算 Top5",
+            "disk" => "磁盘吞吐 Top5",
+            _ => "内存占用 Top5"
+        };
+        TxtChartRankScope.Text = _chartMinutes == 60 ? "近 1 小时平均" : $"近 {_chartMinutes} 分钟平均";
+        var list = _svc?.GetProcessRanking(metric, _chartMinutes) ?? new List<ProcRankEntry>();
+        TxtChartRankEmpty.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (list.Count == 0)
+        {
+            TxtChartRankEmpty.Text = metric == "power" && !(_svc?.Latest?.CpuPower.HasValue ?? false) && !(_svc?.Latest?.GpuPower.HasValue ?? false)
+                ? "未读到 CPU / GPU 功耗，暂无估算排行"
+                : "正在采样进程数据…";
+        }
+        Brush valueBrush = metric switch
+        {
+            "power" => UiPalette.Power,
+            "disk" => UiPalette.Purple,
+            "mem" => UiPalette.Ok,
+            _ => UiPalette.Accent
+        };
+        for (int i = 0; i < 5; i++)
+        {
+            var row = _rankRows[i];
+            if (i >= list.Count)
+            {
+                row.Visibility = Visibility.Collapsed;
+                row.ToolTip = null;
+                continue;
+            }
+            var e = list[i];
+            row.Visibility = Visibility.Visible;
+            _rankNumbers[i].Text = (i + 1).ToString();
+            if (i == 0)
+            {
+                _rankBadges[i].Background = UiPalette.Frozen("#3B3016");
+                _rankNumbers[i].Foreground = UiPalette.Power;
+            }
+            else if (i == 1)
+            {
+                _rankBadges[i].Background = UiPalette.Frozen("#28323F");
+                _rankNumbers[i].Foreground = UiPalette.Frozen("#C9D4E3");
+            }
+            else if (i == 2)
+            {
+                _rankBadges[i].Background = UiPalette.Frozen("#35271A");
+                _rankNumbers[i].Foreground = UiPalette.Frozen("#DDA36A");
+            }
+            else
+            {
+                _rankBadges[i].Background = UiPalette.Frozen("#1B2736");
+                _rankNumbers[i].Foreground = UiPalette.Dim;
+            }
+            _rankNames[i].Text = e.Name ?? "";
+            _rankValues[i].Text = $"{e.Value:0.0}%";
+            _rankValues[i].Foreground = valueBrush;
+            string detail;
+            switch (metric)
+            {
+                case "load":
+                    detail = $"CPU {e.CpuPct:0.0}% · GPU {e.GpuPct:0.0}%";
+                    break;
+                case "power":
+                    detail = $"估算功耗 {e.Amount:0.0} W，占 CPU+GPU 总功耗 {e.Value:0.0}%";
+                    break;
+                case "disk":
+                    detail = $"平均吞吐 {RateFormat.PerSec(e.Amount)}，占磁盘总吞吐 {e.Value:0.0}%";
+                    break;
+                default:
+                    detail = $"平均占用 {e.Amount:0.0} GB，占物理内存 {e.Value:0.0}%";
+                    break;
+            }
+            row.ToolTip = $"{e.Name}\n{detail}";
         }
     }
 
