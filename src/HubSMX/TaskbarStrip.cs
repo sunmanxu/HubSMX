@@ -1108,7 +1108,8 @@ public sealed class TaskbarStrip : Form
 
         var vals = _powerTrend;
         if (vals == null || vals.Length < 2) return;
-        int start = Math.Max(0, vals.Length - 90);
+        const int thumbSlots = 90;
+        int start = Math.Max(0, vals.Length - thumbSlots);
         int n = vals.Length - start;
         if (n < 2) return;
         double mn = vals[start], mx = vals[start];
@@ -1132,10 +1133,11 @@ public sealed class TaskbarStrip : Form
         if (mx - mn < 0.5) { mx = mn + 1; }
 
         float padL = 5 * s, padR = 5 * s, top = 13.2f * s, bottom = r.Height - 3 * s;
+        float stepX = (r.Width - padL - padR) / Math.Max(1, thumbSlots - 1);
         PointF Map(int idx)
         {
             double v = Math.Clamp(vals[start + idx], mn, mx);
-            float px = r.X + padL + (r.Width - padL - padR) * idx / (n - 1);
+            float px = r.X + padL + stepX * idx;
             float py = r.Y + bottom - (float)((v - mn) / (mx - mn)) * (bottom - top);
             return new PointF(px, py);
         }
