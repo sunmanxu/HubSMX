@@ -1560,6 +1560,7 @@ public partial class FlyoutWindow : Window
         string metric = _chartMode switch
         {
             "temp" => "load",
+            "voltage" => "load",
             "power" => "power",
             "disk" => "disk",
             "mem" => "mem",
