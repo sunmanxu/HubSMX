@@ -192,13 +192,18 @@ public sealed class BrightnessService : IDisposable
         return s;
     }
 
-    /// <summary>重新从硬件读取指定显示器的当前亮度。</summary>
+    /// <summary>重新从硬件读取指定显示器的当前亮度；若初始枚举失败（休眠/DDC 暂不可用），自动重新枚举并恢复可调状态。</summary>
     public bool ReadCurrent(BrightnessMonitor mon)
     {
         if (_disposed || mon == null) return false;
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            if (attempt > 0)
+            if (mon.Handle == IntPtr.Zero || !mon.CanSet)
+            {
+                // 启动/唤醒初期 DDC 偶发读取失败，界面曾被标记为不支持；这里重新枚举找回句柄
+                if (!RecoverMonitor(mon)) continue;
+            }
+            else if (attempt > 0)
             {
                 if (!RecoverMonitor(mon)) return false;
                 System.Threading.Thread.Sleep(15);

@@ -120,6 +120,7 @@ public partial class FlyoutWindow : Window
     private double _brightPendingPercent = -1;
     private DateTime _lastBrightWrite = DateTime.MinValue;
     private DateTime _lastBrightSyncUtc = DateTime.MinValue;
+    private DateTime _lastBrightRecoveryUtc = DateTime.MinValue;
     private bool _brightSyncing;
     private bool _brightUiInitialized;
     private bool _brightAll;
@@ -3067,7 +3068,26 @@ private static string FanTabLabel(ChannelView v)
     private void SyncBrightnessFromHardware()
     {
         var cur = _brightCur;
-        if (cur == null || !cur.CanSet) return;
+        if (cur == null)
+        {
+            if (_brightness == null) return;
+            if ((DateTime.UtcNow - _lastBrightRecoveryUtc).TotalSeconds < 3) return;
+            _lastBrightRecoveryUtc = DateTime.UtcNow;
+            try { _brightness.Refresh(); } catch { return; }
+            RefreshBrightnessUi(true);
+            return;
+        }
+        if (!cur.CanSet)
+        {
+            // 初始枚举失败（显示器休眠/DDC 占用）后不能永久卡在「不支持」：打开面板期间周期性重试恢复
+            if (_brightness == null) return;
+            if ((DateTime.UtcNow - _lastBrightRecoveryUtc).TotalSeconds < 3) return;
+            _lastBrightRecoveryUtc = DateTime.UtcNow;
+            try { if (!_brightness.ReadCurrent(cur)) return; } catch { return; }
+            if (!cur.CanSet) return;
+            RefreshBrightnessUi(false);
+            return;
+        }
         // 用户正在拖滑块 / 有防抖待写入 / 刚写完：跳过回读，避免和用户操作打架或把旧读数写回界面
         if (_brightPendingPercent >= 0 || _brightTimer.IsEnabled || SlBrightness.Dragging) return;
         if ((DateTime.UtcNow - _lastBrightWrite).TotalMilliseconds < 400) return;
