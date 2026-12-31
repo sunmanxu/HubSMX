@@ -31,6 +31,8 @@ public partial class DashboardWindow : Window
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_NOACTIVATE = 0x08000000;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const double DashWidthDip = 628.0;
+    private const double DashHeightDip = 36.0;
 
     [DllImport("user32.dll")]
     private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
@@ -262,19 +264,19 @@ public partial class DashboardWindow : Window
                 {
                     _dashLayoutScale = k;
                     UiScale.SetLayoutScale(Root, k);
-                    Width = 560.0 * k;
-                    Height = 36.0 * k;
+                    Width = DashWidthDip * k;
+                    Height = DashHeightDip * k;
                 }
                 // 直接按物理像素定位和定尺寸，避免 Win+P 切换显示器后 WPF/系统 DPI 更新滞后导致悬浮栏被裁切。
-                int wPx = Math.Max(1, (int)Math.Round(560.0 * target));
-                int hPx = Math.Max(1, (int)Math.Round(36.0 * target));
+                int wPx = Math.Max(1, (int)Math.Round(DashWidthDip * target));
+                int hPx = Math.Max(1, (int)Math.Round(DashHeightDip * target));
                 int x = work.Left + Math.Max(0, (work.Right - work.Left - wPx) / 2);
                 int y = work.Top;
                 SetWindowPos(hwnd, IntPtr.Zero, x, y, wPx, hPx, SWP_NOZORDER | SWP_NOACTIVATE);
                 return;
             }
             var wa = GetPrimaryWorkAreaDip();
-            double w = ActualWidth > 0 ? ActualWidth : (Root != null && Root.ActualWidth > 0 ? Root.ActualWidth : 560);
+            double w = ActualWidth > 0 ? ActualWidth : (Root != null && Root.ActualWidth > 0 ? Root.ActualWidth : DashWidthDip);
             // 固定贴紧屏幕顶部并水平居中，不留空隙，也不允许被拖离顶部
             Left = wa.Left + Math.Max(0, (wa.Width - w) / 2);
             Top = wa.Top;
@@ -372,6 +374,13 @@ public partial class DashboardWindow : Window
                 TxtDiskWrite.Text = RateFormat.Compact(s.DiskWriteBps ?? 0);
                 TxtNetUp.Text = RateFormat.Compact(s.NetUpBps ?? 0);
                 TxtNetDown.Text = RateFormat.Compact(s.NetDownBps ?? 0);
+                TxtHeart.Text = s.HeartRate.HasValue ? $"{s.HeartRate.Value}" : "--";
+                if (s.HeartRate.HasValue)
+                    TxtHeart.ToolTip = "蓝牙手环心率" + (string.IsNullOrEmpty(s.HeartRateDevice) ? "" : "：" + s.HeartRateDevice);
+                else
+                    TxtHeart.ToolTip = string.IsNullOrEmpty(s.HeartRateStatus)
+                        ? "未连接手环：请在小米手环开启心率广播"
+                        : s.HeartRateStatus;
             }
             else
             {
@@ -383,6 +392,7 @@ public partial class DashboardWindow : Window
                 TxtDiskWrite.Text = "--";
                 TxtNetUp.Text = "--";
                 TxtNetDown.Text = "--";
+                TxtHeart.Text = "--";
             }
 
             var f = _fps.Current;

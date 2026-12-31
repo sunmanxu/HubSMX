@@ -168,6 +168,7 @@ public static class TaskbarItems
         new("disk", "磁盘读写", true),
         new("net", "网络上下行", true),
         new("power_chart", "C+G 功率曲线", true),
+        new("band_hr", "手环心率", true),
         // 原主面板附加参数（已从主面板移入设置页，可按需添加到任务栏，默认关闭）
         new("mb_temp", "主板温度", false),
         new("cpu_socket_temp", "CPU 座温度", false),

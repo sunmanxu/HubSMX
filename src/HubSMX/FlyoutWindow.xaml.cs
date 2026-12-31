@@ -3376,6 +3376,8 @@ private static string FanTabLabel(ChannelView v)
                 int cpuW = s.CpuPower.HasValue ? (int)Math.Round(s.CpuPower.Value, MidpointRounding.AwayFromZero) : 0;
                 int gpuW = s.GpuPower.HasValue ? (int)Math.Round(s.GpuPower.Value, MidpointRounding.AwayFromZero) : 0;
                 return (s.CpuPower.HasValue || s.GpuPower.HasValue) ? $"C+G {cpuW + gpuW}W" : "C+G --W";
+            case "band_hr":
+                return s.HeartRate.HasValue ? $"{s.HeartRate.Value} BPM" : "-- BPM";
             case "mb_temp": return T(s.MbSystemTemp);
             case "cpu_socket_temp": return T(s.CpuSocketTemp);
             case "vrm_temp": return T(s.VrmTemp);

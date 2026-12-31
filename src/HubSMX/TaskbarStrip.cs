@@ -21,9 +21,9 @@ namespace HubSMX;
 public sealed class TaskbarStrip : Form
 {
     /// <summary>完整模式（带总功率走势缩略图）的固定宽度（DIP）。</summary>
-    public const double DesiredFullWidth = 450;
+    public const double DesiredFullWidth = 498;
     /// <summary>紧凑模式隐藏走势缩略图，只保留数值列，左右按内容紧凑收拢。</summary>
-    public const double CompactWidth = 362;
+    public const double CompactWidth = 410;
 
     private const uint WS_EX_TOOLWINDOW = 0x00000080;
     private const uint WS_EX_LAYERED = 0x00080000;
@@ -74,6 +74,7 @@ public sealed class TaskbarStrip : Form
     private string _gpuTempText = "--", _gpuPowerText = "--W", _totalPowerText = "--W";
     private string _memPhysText = "--/--G", _memCommitText = "--/--G";
     private string _cpuAvText = "--% --V", _gpuAvText = "--% --V";
+    private string _heartText = "--";
     private Color _cpuColor = Color.FromArgb(242, 246, 252);
     private Color _gpuColor = Color.FromArgb(242, 246, 252);
     private Color _netColor = Color.FromArgb(234, 241, 251);
@@ -567,6 +568,9 @@ public sealed class TaskbarStrip : Form
             if (memPhys != _memPhysText) { _memPhysText = memPhys; changed = true; }
             if (memCommit != _memCommitText) { _memCommitText = memCommit; changed = true; }
 
+            string heart = s.HeartRate.HasValue ? $"{s.HeartRate.Value:0}" : "--";
+            if (heart != _heartText) { _heartText = heart; changed = true; }
+
             // 原主面板附加参数（现在设置页开关控制，可加入任务栏）
             SetExtra("mb_temp", FormatTemp(s.MbSystemTemp), TempColor(s.MbSystemTemp), ref changed);
             SetExtra("cpu_socket_temp", FormatTemp(s.CpuSocketTemp), TempColor(s.CpuSocketTemp), ref changed);
@@ -689,9 +693,10 @@ public sealed class TaskbarStrip : Form
         bool diskOn = TaskbarItems.IsOn(_cfg, "disk");
         bool netOn = TaskbarItems.IsOn(_cfg, "net");
         bool chartOn = TaskbarItems.IsOn(_cfg, "power_chart");
+        bool hrOn = TaskbarItems.IsOn(_cfg, "band_hr");
         var extras = EnabledExtras();
 
-        bool allExistingOn = tpOn && avOn && memOn && diskOn && netOn && chartOn && extras.Count == 0;
+        bool allExistingOn = tpOn && avOn && memOn && diskOn && netOn && chartOn && hrOn && extras.Count == 0;
         if (allExistingOn)
         {
             _cachedCompactDip = CompactWidth;
@@ -716,6 +721,8 @@ public sealed class TaskbarStrip : Form
             float colonW = Measure(g, ":", fLabel);
             float diskLabelW = Math.Max(Measure(g, "读", fDiskLabel), Measure(g, "写", fDiskLabel));
             float arrowW = Math.Max(Measure(g, "↑", fLabel), Measure(g, "↓", fLabel));
+            float heartLabelW = Measure(g, "心", fDiskLabel);
+            float sampleHrW = Measure(g, "188", fVal);
 
             float x = 6f;
             bool first = true;
@@ -739,6 +746,12 @@ public sealed class TaskbarStrip : Form
                     }
                     x += maxL + 3 + maxV;
                 }
+                first = false;
+            }
+            if (hrOn)
+            {
+                if (!first) x += 8;
+                x += heartLabelW + 3 + sampleHrW;
                 first = false;
             }
             content = Math.Ceiling(x + 6);
@@ -823,6 +836,7 @@ public sealed class TaskbarStrip : Form
         bool diskOn = TaskbarItems.IsOn(_cfg, "disk");
         bool netOn = TaskbarItems.IsOn(_cfg, "net");
         bool chartOn = TaskbarItems.IsOn(_cfg, "power_chart") && _mode == 2;
+        bool hrOn = TaskbarItems.IsOn(_cfg, "band_hr");
         var extrasOn = EnabledExtras();
 
         RectangleF thumbRect = RectangleF.Empty;
@@ -855,6 +869,8 @@ public sealed class TaskbarStrip : Form
         float colonW = Measure(g, ":", fLabel);
         float diskLabelW = Math.Max(Measure(g, "读", fDiskLabel), Measure(g, "写", fDiskLabel));
         float arrowW = Math.Max(Measure(g, "↑", fLabel), Measure(g, "↓", fLabel));
+        float heartLabelW = Measure(g, "心", fDiskLabel);
+        float sampleHrW = Measure(g, "188", fVal);
 
         float x = 6 * s;
         bool first = true;
@@ -870,7 +886,7 @@ public sealed class TaskbarStrip : Form
             }
         }
 
-        float col1X = 0, colonX = 0, tempX = 0, powerX = 0, col2X = 0, col3X = 0, col4X = 0, diskRateX = 0, col5X = 0, netRateX = 0;
+        float col1X = 0, colonX = 0, tempX = 0, powerX = 0, col2X = 0, col3X = 0, col4X = 0, diskRateX = 0, col5X = 0, netRateX = 0, hrX = 0;
         if (tpOn)
         {
             col1X = x;
@@ -945,6 +961,16 @@ public sealed class TaskbarStrip : Form
             first = false;
         }
 
+        // 蓝牙手环心率：上下两行居中显示，单位 BPM 由布局/提示说明
+        if (hrOn)
+        {
+            StartGroup();
+            hrX = x;
+            prevEnd = x + heartLabelW + 3 * s + sampleHrW;
+            x = prevEnd;
+            first = false;
+        }
+
         float padV = 1.5f * s;
         float rowGap = 0.5f * s;
         float rowH = Math.Max(10 * s, (h - padV * 2 - rowGap) / 2f);
@@ -993,6 +1019,14 @@ public sealed class TaskbarStrip : Form
         {
             DrawText(g, _memPhysText, fVal, Hex("#7DD3FC"), col3X, row1Top, rowH);
             DrawText(g, _memCommitText, fVal, Hex("#C4B5FD"), col3X, row2Top, rowH);
+        }
+
+        // 蓝牙手环心率
+        if (hrOn)
+        {
+            DrawText(g, "心", fDiskLabel, Hex("#FF7A93"), hrX, 0, h);
+            DrawText(g, string.IsNullOrEmpty(_heartText) ? "--" : _heartText, fVal,
+                _heartText == "--" ? Hex("#7F90A8") : Hex("#FF8FA3"), hrX + heartLabelW + 3 * s, 0, h);
         }
 
         // 附加参数列（主板 / CPU座 / VRM / PCH / 内存 / SSD / 显存）

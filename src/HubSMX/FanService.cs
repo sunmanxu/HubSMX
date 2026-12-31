@@ -81,6 +81,10 @@ public sealed class SensorSnapshot
     public double? DiskMaxTemp;
     public double? NetUpBps;
     public double? NetDownBps;
+    /// <summary>蓝牙手环实时心率（BPM），来自标准 BLE 心率广播。</summary>
+    public int? HeartRate;
+    public string HeartRateDevice;
+    public string HeartRateStatus;
     // 当前资源占用最高的进程（按进程名聚合）
     public string TopCpuProcess;
     public string TopGpuProcess;
@@ -948,6 +952,7 @@ public sealed class FanService : IDisposable
     }
 
     private readonly AppConfig _cfg;
+    private readonly BleHeartRateService _bandHeartRate = new();
     private readonly Computer _computer;
     private readonly object _pollLock = new();
     private readonly List<Channel> _channels = new();
@@ -1132,6 +1137,7 @@ public sealed class FanService : IDisposable
         _computer.Open();
         Discover();
         RestoreHardwareDefaults();
+        try { _bandHeartRate.Start(); } catch { }
         _running = true;
         _timer = new Timer(_ => PollSafe(), null, 200, Timeout.Infinite);
     }
@@ -1732,6 +1738,9 @@ public sealed class FanService : IDisposable
         }
 
         var snap = new SensorSnapshot { Time = DateTime.Now, Ready = true };
+        snap.HeartRate = _bandHeartRate.Bpm;
+        snap.HeartRateDevice = _bandHeartRate.DeviceName;
+        snap.HeartRateStatus = _bandHeartRate.Status;
 
         snap.CpuTemp = ReadCpuTemperature(out _lastCpuTempSource, out _lastCpuTempReason);
         snap.CpuTempSource = _lastCpuTempSource;
@@ -2357,6 +2366,9 @@ public sealed class FanService : IDisposable
                 memCommitLimitGB = s.MemCommitLimitGB,
                 netUpBps = s.NetUpBps,
                 netDownBps = s.NetDownBps,
+                heartRate = s.HeartRate,
+                heartRateDevice = s.HeartRateDevice,
+                heartRateStatus = s.HeartRateStatus,
                 diskReadBps = s.DiskReadBps,
                 diskWriteBps = s.DiskWriteBps,
                 diskMaxTemp = s.DiskMaxTemp,
@@ -2517,6 +2529,7 @@ public sealed class FanService : IDisposable
     {
         _running = false;
         try { _timer?.Dispose(); } catch { }
+        try { _bandHeartRate.Dispose(); } catch { }
         lock (_pollLock)
         {
             foreach (var ch in _channels)
