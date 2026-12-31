@@ -1383,10 +1383,11 @@ public partial class FlyoutWindow : Window
         UpdateChart(_svc.Latest);
     }
 
-    private void OnChartPointClicked(double secondsAgo)
+    private void OnChartPointClicked(DateTime utc)
     {
-        _pinnedRankTimeUtc = DateTime.UtcNow.AddSeconds(-secondsAgo);
-        int total = (int)Math.Round(secondsAgo);
+        _pinnedRankTimeUtc = DateTime.SpecifyKind(utc, DateTimeKind.Utc);
+        double age = Math.Max(0, (DateTime.UtcNow - _pinnedRankTimeUtc.Value).TotalSeconds);
+        int total = (int)Math.Round(age);
         _pinnedRankLabel = total < 2 ? "现在" : total < 60 ? $"{total}秒前" : $"{total / 60}分{total % 60:00}秒前";
         UpdateChartRanking();
     }
@@ -1414,7 +1415,7 @@ public partial class FlyoutWindow : Window
                 ChartTemp.ShowC = true;
                 ChartTemp.ColorC = UiPalette.Power;
                 ChartTemp.LabelC = "总功率";
-                ChartTemp.Set(s.CpuPowerTrend, s.GpuPowerTrend, CombinePowerTrend(s.CpuPowerTrend, s.GpuPowerTrend));
+                ChartTemp.Set(s.CpuPowerTrend, s.GpuPowerTrend, CombinePowerTrend(s.CpuPowerTrend, s.GpuPowerTrend), s.CpuPowerTimes);
                 SetChartLegend(true, "CPU 功率", UiPalette.Accent, true, "GPU 功率", UiPalette.Ok,
                     true, "总功率", UiPalette.Power);
                 break;
@@ -1429,7 +1430,7 @@ public partial class FlyoutWindow : Window
                 ChartTemp.ColorB = UiPalette.Ok;
                 ChartTemp.TickFormatter = v => $"{v:0.00}V";
                 ChartTemp.ValueFormatter = v => $"{v:0.000}V";
-                ChartTemp.Set(s.CpuVoltageTrend, s.GpuVoltageTrend);
+                ChartTemp.Set(s.CpuVoltageTrend, s.GpuVoltageTrend, null, s.CpuVoltageTimes);
                 SetChartLegend(true, "CPU 电压", UiPalette.Accent, true, "GPU 电压", UiPalette.Ok);
                 break;
             case "heart":
@@ -1444,7 +1445,7 @@ public partial class FlyoutWindow : Window
                 ChartTemp.ColorA = UiPalette.Frozen("#FF6B8B");
                 ChartTemp.TickFormatter = v => $"{v:0}";
                 ChartTemp.ValueFormatter = v => $"{v:0} BPM";
-                ChartTemp.Set(s.HeartRateTrend, null);
+                ChartTemp.Set(s.HeartRateTrend, null, null, s.HeartRateTimes);
                 SetChartLegend(true, "心率", UiPalette.Frozen("#FF6B8B"), false, "", UiPalette.Ok);
                 break;
             case "net":
@@ -1457,7 +1458,7 @@ public partial class FlyoutWindow : Window
                 ChartTemp.ColorB = UiPalette.Ok;
                 ChartTemp.TickFormatter = v => RateFormat.Axis(v);
                 ChartTemp.ValueFormatter = v => RateFormat.PerSec(v);
-                ChartTemp.Set(s.NetUpTrend, s.NetDownTrend);
+                ChartTemp.Set(s.NetUpTrend, s.NetDownTrend, null, s.NetUpTimes);
                 SetChartLegend(true, "上传", UiPalette.Accent, true, "下载", UiPalette.Ok);
                 break;
             case "disk":
@@ -1470,7 +1471,7 @@ public partial class FlyoutWindow : Window
                 ChartTemp.ColorB = UiPalette.Warn;
                 ChartTemp.TickFormatter = v => RateFormat.Axis(v);
                 ChartTemp.ValueFormatter = v => RateFormat.PerSec(v);
-                ChartTemp.Set(s.DiskReadTrend, s.DiskWriteTrend);
+                ChartTemp.Set(s.DiskReadTrend, s.DiskWriteTrend, null, s.DiskReadTimes);
                 SetChartLegend(true, "读取", UiPalette.Purple, true, "写入", UiPalette.Warn);
                 break;
             case "mem":
@@ -1484,7 +1485,7 @@ public partial class FlyoutWindow : Window
                 ChartTemp.ColorA = UiPalette.Ok;
                 ChartTemp.TickFormatter = v => $"{v:0}%";
                 ChartTemp.ValueFormatter = v => $"{v:0.0}%";
-                ChartTemp.Set(s.MemTrend, null);
+                ChartTemp.Set(s.MemTrend, null, null, s.MemTimes);
                 SetChartLegend(true, "内存占用", UiPalette.Ok, false, "", UiPalette.Ok);
                 break;
             case "temp":
@@ -1500,7 +1501,7 @@ public partial class FlyoutWindow : Window
                 ChartTemp.ColorB = UiPalette.Ok;
                 ChartTemp.TickFormatter = null;
                 ChartTemp.ValueFormatter = v => $"{v:0.0}℃";
-                ChartTemp.Set(s.CpuTrend, s.GpuTrend);
+                ChartTemp.Set(s.CpuTrend, s.GpuTrend, null, s.CpuTempTimes);
                 SetChartLegend(true, "CPU", UiPalette.Accent, true, "GPU", UiPalette.Ok);
                 break;
         }

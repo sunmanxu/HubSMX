@@ -98,16 +98,23 @@ public sealed class SensorSnapshot
     /// <summary>约 10 分钟的长走势，用于主面板历史图。</summary>
     public double[] CpuTrend;
     public double[] GpuTrend;
+    public DateTime[] CpuTempTimes;
     public double[] CpuPowerTrend;
     public double[] GpuPowerTrend;
+    public DateTime[] CpuPowerTimes;
     public double[] CpuVoltageTrend;
     public double[] GpuVoltageTrend;
+    public DateTime[] CpuVoltageTimes;
     public double[] HeartRateTrend;
+    public DateTime[] HeartRateTimes;
     public double[] NetUpTrend;
     public double[] NetDownTrend;
+    public DateTime[] NetUpTimes;
     public double[] DiskReadTrend;
     public double[] DiskWriteTrend;
+    public DateTime[] DiskReadTimes;
     public double[] MemTrend;
+    public DateTime[] MemTimes;
     public double[] CpuLoadTrend;
     public double[] GpuLoadTrend;
 
@@ -179,7 +186,33 @@ public sealed class FanService : IDisposable
         public bool HasPending;
     }
 
-    private const int TrendMax = 3600;
+    /// <summary>按时间保留 1 小时以上的走势序列，值和采样时间一一对应，点击曲线可按真实时间回看。</summary>
+    private sealed class TrendSeries
+    {
+        private const int HardCap = 10000;
+        private const int KeepMinutes = 65;
+        public readonly List<double> Values = new();
+        public readonly List<DateTime> Times = new();
+
+        public void Push(double value, DateTime utcTime)
+        {
+            Values.Add(value);
+            Times.Add(utcTime);
+            DateTime cut = utcTime.AddMinutes(-KeepMinutes);
+            int drop = 0;
+            while (drop < Times.Count && Times[drop] < cut) drop++;
+            int capDrop = Values.Count > HardCap ? Values.Count - HardCap : 0;
+            int totalDrop = Math.Max(drop, capDrop);
+            if (totalDrop > 0)
+            {
+                Values.RemoveRange(0, totalDrop);
+                Times.RemoveRange(0, totalDrop);
+            }
+        }
+
+        public double[] ValuesSnapshot() => Values.ToArray();
+        public DateTime[] TimesSnapshot() => Times.ToArray();
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MEMORYSTATUSEX
@@ -453,7 +486,7 @@ public sealed class FanService : IDisposable
 
     private readonly object _rankLock = new();
     private readonly List<ProcRankSample> _rankHistory = new();
-    private const int RankHistoryMinutes = 62;
+    private const int RankHistoryMinutes = 65;
 
     private IntPtr _gpuQuery = IntPtr.Zero;
     private IntPtr _gpuCounter = IntPtr.Zero;
@@ -1078,19 +1111,19 @@ public sealed class FanService : IDisposable
 
     private readonly List<double> _cpuHist = new();
     private readonly List<double> _gpuHist = new();
-    private readonly List<double> _cpuTrend = new();
-    private readonly List<double> _gpuTrend = new();
-    private readonly List<double> _cpuPowerTrend = new();
-    private readonly List<double> _gpuPowerTrend = new();
-    private readonly List<double> _cpuVoltageTrend = new();
-    private readonly List<double> _gpuVoltageTrend = new();
-    private readonly List<double> _heartRateTrend = new();
-    private readonly List<double> _netUpTrend = new();
-    private readonly List<double> _netDownTrend = new();
-    private readonly List<double> _diskReadTrend = new();
-    private readonly List<double> _diskWriteTrend = new();
-    private readonly List<double> _memTrend = new();
-    private readonly List<double> _cpuLoadTrend = new();
+    private readonly TrendSeries _cpuTrend = new();
+    private readonly TrendSeries _gpuTrend = new();
+    private readonly TrendSeries _cpuPowerTrend = new();
+    private readonly TrendSeries _gpuPowerTrend = new();
+    private readonly TrendSeries _cpuVoltageTrend = new();
+    private readonly TrendSeries _gpuVoltageTrend = new();
+    private readonly TrendSeries _heartRateTrend = new();
+    private readonly TrendSeries _netUpTrend = new();
+    private readonly TrendSeries _netDownTrend = new();
+    private readonly TrendSeries _diskReadTrend = new();
+    private readonly TrendSeries _diskWriteTrend = new();
+    private readonly TrendSeries _memTrend = new();
+    private readonly TrendSeries _cpuLoadTrend = new();
     private Timer _timer;
     private volatile bool _running;
     private int _tick;
@@ -2293,54 +2326,54 @@ public sealed class FanService : IDisposable
             }
         }
         
-        // 历史曲线
+        // 历史曲线（按真实时间保留 1 小时以上，点击时用采样时间对应排行）
         if (snap.CpuTemp.HasValue)
         {
             _cpuHist.Add(snap.CpuTemp.Value);
             while (_cpuHist.Count > 90) _cpuHist.RemoveAt(0);
-            _cpuTrend.Add(snap.CpuTemp.Value);
-            while (_cpuTrend.Count > TrendMax) _cpuTrend.RemoveAt(0);
+            _cpuTrend.Push(snap.CpuTemp.Value, now);
         }
         if (snap.GpuTemp.HasValue)
         {
             _gpuHist.Add(snap.GpuTemp.Value);
             while (_gpuHist.Count > 90) _gpuHist.RemoveAt(0);
-            _gpuTrend.Add(snap.GpuTemp.Value);
-            while (_gpuTrend.Count > TrendMax) _gpuTrend.RemoveAt(0);
+            _gpuTrend.Push(snap.GpuTemp.Value, now);
         }
         snap.CpuTempHistory = _cpuHist.ToArray();
         snap.GpuTempHistory = _gpuHist.ToArray();
 
-        static void PushTrend(List<double> list, double value, int max)
-        {
-            list.Add(value);
-            while (list.Count > max) list.RemoveAt(0);
-        }
+        _cpuPowerTrend.Push(snap.CpuPower ?? 0, now);
+        _gpuPowerTrend.Push(snap.GpuPower ?? 0, now);
+        if (snap.CpuVoltage.HasValue) _cpuVoltageTrend.Push(snap.CpuVoltage.Value, now);
+        if (snap.GpuVoltage.HasValue) _gpuVoltageTrend.Push(snap.GpuVoltage.Value, now);
+        if (snap.HeartRate.HasValue) _heartRateTrend.Push(snap.HeartRate.Value, now);
+        _netUpTrend.Push(snap.NetUpBps ?? 0, now);
+        _netDownTrend.Push(snap.NetDownBps ?? 0, now);
+        _diskReadTrend.Push(snap.DiskReadBps ?? 0, now);
+        _diskWriteTrend.Push(snap.DiskWriteBps ?? 0, now);
+        _memTrend.Push(snap.MemUsedPct ?? 0, now);
+        _cpuLoadTrend.Push(snap.CpuLoad ?? 0, now);
 
-        PushTrend(_cpuPowerTrend, snap.CpuPower ?? 0, TrendMax);
-        PushTrend(_gpuPowerTrend, snap.GpuPower ?? 0, TrendMax);
-        if (snap.CpuVoltage.HasValue) PushTrend(_cpuVoltageTrend, snap.CpuVoltage.Value, TrendMax);
-        if (snap.GpuVoltage.HasValue) PushTrend(_gpuVoltageTrend, snap.GpuVoltage.Value, TrendMax);
-        if (snap.HeartRate.HasValue) PushTrend(_heartRateTrend, snap.HeartRate.Value, TrendMax);
-        PushTrend(_netUpTrend, snap.NetUpBps ?? 0, TrendMax);
-        PushTrend(_netDownTrend, snap.NetDownBps ?? 0, TrendMax);
-        PushTrend(_diskReadTrend, snap.DiskReadBps ?? 0, TrendMax);
-        PushTrend(_diskWriteTrend, snap.DiskWriteBps ?? 0, TrendMax);
-        PushTrend(_memTrend, snap.MemUsedPct ?? 0, TrendMax);
-        PushTrend(_cpuLoadTrend, snap.CpuLoad ?? 0, TrendMax);
-        snap.CpuTrend = _cpuTrend.ToArray();
-        snap.GpuTrend = _gpuTrend.ToArray();
-        snap.CpuPowerTrend = _cpuPowerTrend.ToArray();
-        snap.GpuPowerTrend = _gpuPowerTrend.ToArray();
-        snap.CpuVoltageTrend = _cpuVoltageTrend.ToArray();
-        snap.GpuVoltageTrend = _gpuVoltageTrend.ToArray();
-        snap.HeartRateTrend = _heartRateTrend.ToArray();
-        snap.NetUpTrend = _netUpTrend.ToArray();
-        snap.NetDownTrend = _netDownTrend.ToArray();
-        snap.DiskReadTrend = _diskReadTrend.ToArray();
-        snap.DiskWriteTrend = _diskWriteTrend.ToArray();
-        snap.MemTrend = _memTrend.ToArray();
-        snap.CpuLoadTrend = _cpuLoadTrend.ToArray();
+        snap.CpuTrend = _cpuTrend.ValuesSnapshot();
+        snap.GpuTrend = _gpuTrend.ValuesSnapshot();
+        snap.CpuTempTimes = _cpuTrend.TimesSnapshot();
+        snap.CpuPowerTrend = _cpuPowerTrend.ValuesSnapshot();
+        snap.GpuPowerTrend = _gpuPowerTrend.ValuesSnapshot();
+        snap.CpuPowerTimes = _cpuPowerTrend.TimesSnapshot();
+        snap.CpuVoltageTrend = _cpuVoltageTrend.ValuesSnapshot();
+        snap.GpuVoltageTrend = _gpuVoltageTrend.ValuesSnapshot();
+        snap.CpuVoltageTimes = _cpuVoltageTrend.TimesSnapshot();
+        snap.HeartRateTrend = _heartRateTrend.ValuesSnapshot();
+        snap.HeartRateTimes = _heartRateTrend.TimesSnapshot();
+        snap.NetUpTrend = _netUpTrend.ValuesSnapshot();
+        snap.NetDownTrend = _netDownTrend.ValuesSnapshot();
+        snap.NetUpTimes = _netUpTrend.TimesSnapshot();
+        snap.DiskReadTrend = _diskReadTrend.ValuesSnapshot();
+        snap.DiskWriteTrend = _diskWriteTrend.ValuesSnapshot();
+        snap.DiskReadTimes = _diskReadTrend.TimesSnapshot();
+        snap.MemTrend = _memTrend.ValuesSnapshot();
+        snap.MemTimes = _memTrend.TimesSnapshot();
+        snap.CpuLoadTrend = _cpuLoadTrend.ValuesSnapshot();
 
         // 通道视图
         foreach (var ch in _channels)

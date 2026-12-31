@@ -85,6 +85,7 @@ public sealed class HistoryChart : FrameworkElement
     private double[] _a = Array.Empty<double>();
     private double[] _b = Array.Empty<double>();
     private double[] _c = Array.Empty<double>();
+    private DateTime[] _times = Array.Empty<DateTime>();
 
     /// <summary>true 时自动按数据最大值取整刻度；false 使用 MinY/MaxY。</summary>
     public bool AutoScale { get; set; }
@@ -111,7 +112,7 @@ public sealed class HistoryChart : FrameworkElement
     public string HoverProcessA { get; set; }
     public string HoverProcessB { get; set; }
     public Func<double, string> ValueFormatter { get; set; }
-    public event Action<double> PointClicked;
+    public event Action<DateTime> PointClicked;
     private double _hoverX = double.NaN;
 
     public HistoryChart()
@@ -119,12 +120,24 @@ public sealed class HistoryChart : FrameworkElement
         ClipToBounds = true;
     }
 
-    public void Set(double[] a, double[] b, double[] c = null)
+    public void Set(double[] a, double[] b, double[] c = null, DateTime[] times = null)
     {
         _a = a ?? Array.Empty<double>();
         _b = b ?? Array.Empty<double>();
         _c = c ?? Array.Empty<double>();
+        _times = times != null && times.Length == _a.Length ? times : Array.Empty<DateTime>();
         InvalidateVisual();
+    }
+
+    private bool TryGetClickTime(int srcIndex, double fallbackSecondsAgo, out DateTime utcTime)
+    {
+        if (_times.Length == _a.Length && srcIndex >= 0 && srcIndex < _times.Length)
+        {
+            utcTime = _times[srcIndex];
+            return true;
+        }
+        utcTime = DateTime.UtcNow.AddSeconds(-Math.Max(0, fallbackSecondsAgo));
+        return false;
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -156,9 +169,11 @@ public sealed class HistoryChart : FrameworkElement
                 int i = Math.Clamp((int)Math.Round((pos.X - xBase) / stepX), 0, n - 1);
                 int mins = Minutes <= 10 ? 10 : Minutes <= 30 ? 30 : 60;
                 double sec = (n - 1 - i) * (mins * 60.0) / Math.Max(1, Capacity - 1);
+                int src = start + i;
+                TryGetClickTime(src, sec, out DateTime clickUtc);
                 _hoverX = pos.X;
                 InvalidateVisual();
-                PointClicked?.Invoke(Math.Max(0, sec));
+                PointClicked?.Invoke(clickUtc);
                 e.Handled = true;
             }
         }
@@ -351,6 +366,8 @@ public sealed class HistoryChart : FrameworkElement
                     }
 
                     double sec = (n - 1 - i) * (mins * 60.0) / Math.Max(1, Capacity - 1);
+                    if (_times.Length == _a.Length && _times.Length > 0 && src >= 0 && src < _times.Length)
+                        sec = Math.Max(0, (_times[_times.Length - 1] - _times[src]).TotalSeconds);
                     string time = sec < 2 ? "现在" : sec < 60 ? $"{sec:0}秒前" : $"{(int)(sec / 60)}分{(int)(sec % 60):00}秒前";
                     var fTime = Ft(time, 8.5, UiPalette.Sub);
                     var fA = Ft($"{LabelA} {(ValueFormatter != null ? ValueFormatter(_a[Math.Min(src, _a.Length - 1)]) : $"{_a[Math.Min(src, _a.Length - 1)]:0.#}{Unit}")}", 9.5, ColorA);
