@@ -399,6 +399,7 @@
                             </DockPanel>
                             <StackPanel x:Name="ChartTabs" Grid.Row="1" Orientation="Horizontal" Margin="0,5,0,0">
                                 <Button x:Name="BtnChartPower" Style="{StaticResource ChipBtn}" Content="功率" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="power"/>
+                                <Button x:Name="BtnChartVolt" Style="{StaticResource ChipBtn}" Content="电压" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="voltage"/>
                                 <Button x:Name="BtnChartDisk" Style="{StaticResource ChipBtn}" Content="磁盘" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="disk"/>
                                 <Button x:Name="BtnChartMem" Style="{StaticResource ChipBtn}" Content="内存" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="mem"/>
                                 <Button x:Name="BtnChartTemp" Style="{StaticResource ChipBtn}" Content="温度" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="temp"/>

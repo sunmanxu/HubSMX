@@ -96,6 +96,8 @@ public sealed class SensorSnapshot
     public double[] GpuTrend;
     public double[] CpuPowerTrend;
     public double[] GpuPowerTrend;
+    public double[] CpuVoltageTrend;
+    public double[] GpuVoltageTrend;
     public double[] NetUpTrend;
     public double[] NetDownTrend;
     public double[] DiskReadTrend;
@@ -978,6 +980,8 @@ public sealed class FanService : IDisposable
     private readonly List<double> _gpuTrend = new();
     private readonly List<double> _cpuPowerTrend = new();
     private readonly List<double> _gpuPowerTrend = new();
+    private readonly List<double> _cpuVoltageTrend = new();
+    private readonly List<double> _gpuVoltageTrend = new();
     private readonly List<double> _netUpTrend = new();
     private readonly List<double> _netDownTrend = new();
     private readonly List<double> _diskReadTrend = new();
@@ -2087,6 +2091,8 @@ public sealed class FanService : IDisposable
 
         PushTrend(_cpuPowerTrend, snap.CpuPower ?? 0, TrendMax);
         PushTrend(_gpuPowerTrend, snap.GpuPower ?? 0, TrendMax);
+        if (snap.CpuVoltage.HasValue) PushTrend(_cpuVoltageTrend, snap.CpuVoltage.Value, TrendMax);
+        if (snap.GpuVoltage.HasValue) PushTrend(_gpuVoltageTrend, snap.GpuVoltage.Value, TrendMax);
         PushTrend(_netUpTrend, snap.NetUpBps ?? 0, TrendMax);
         PushTrend(_netDownTrend, snap.NetDownBps ?? 0, TrendMax);
         PushTrend(_diskReadTrend, snap.DiskReadBps ?? 0, TrendMax);
@@ -2097,6 +2103,8 @@ public sealed class FanService : IDisposable
         snap.GpuTrend = _gpuTrend.ToArray();
         snap.CpuPowerTrend = _cpuPowerTrend.ToArray();
         snap.GpuPowerTrend = _gpuPowerTrend.ToArray();
+        snap.CpuVoltageTrend = _cpuVoltageTrend.ToArray();
+        snap.GpuVoltageTrend = _gpuVoltageTrend.ToArray();
         snap.NetUpTrend = _netUpTrend.ToArray();
         snap.NetDownTrend = _netDownTrend.ToArray();
         snap.DiskReadTrend = _diskReadTrend.ToArray();

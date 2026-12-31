@@ -238,6 +238,7 @@ public partial class FlyoutWindow : Window
         _powerButtons["ultimate"] = BtnPowerUltimate;
 
         _chartButtons["power"] = BtnChartPower;
+        _chartButtons["voltage"] = BtnChartVolt;
         _chartButtons["disk"] = BtnChartDisk;
         _chartButtons["mem"] = BtnChartMem;
         _chartButtons["temp"] = BtnChartTemp;
@@ -1332,6 +1333,7 @@ public partial class FlyoutWindow : Window
         {
             case "temp": return "temp";
             case "power": return "power";
+            case "voltage": return "voltage";
             case "net": return "net";
             case "disk": return "disk";
             case "mem": return "mem";
@@ -1410,6 +1412,20 @@ public partial class FlyoutWindow : Window
                 ChartTemp.Set(s.CpuPowerTrend, s.GpuPowerTrend, CombinePowerTrend(s.CpuPowerTrend, s.GpuPowerTrend));
                 SetChartLegend(true, "CPU 功率", UiPalette.Accent, true, "GPU 功率", UiPalette.Ok,
                     true, "总功率", UiPalette.Power);
+                break;
+            case "voltage":
+                ChartTemp.AutoScale = true;
+                ChartTemp.AutoStep = 0.25;
+                ChartTemp.TempTicks = false;
+                ChartTemp.ShowB = true;
+                ChartTemp.ShowC = false;
+                ChartTemp.Unit = "V";
+                ChartTemp.ColorA = UiPalette.Accent;
+                ChartTemp.ColorB = UiPalette.Ok;
+                ChartTemp.TickFormatter = v => $"{v:0.00}V";
+                ChartTemp.ValueFormatter = v => $"{v:0.000}V";
+                ChartTemp.Set(s.CpuVoltageTrend, s.GpuVoltageTrend);
+                SetChartLegend(true, "CPU 电压", UiPalette.Accent, true, "GPU 电压", UiPalette.Ok);
                 break;
             case "net":
                 ChartTemp.AutoScale = true;
