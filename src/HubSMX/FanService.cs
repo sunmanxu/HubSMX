@@ -460,6 +460,11 @@ public sealed class FanService : IDisposable
     private bool _gpuPdhReady;
     private bool _gpuPdhFailed;
     private bool _gpuPdhPrimed;
+    private IntPtr _gpuLoadQuery = IntPtr.Zero;
+    private IntPtr _gpuLoadCounter = IntPtr.Zero;
+    private bool _gpuLoadPdhReady;
+    private bool _gpuLoadPdhFailed;
+    private bool _gpuLoadPdhPrimed;
 
     private static readonly JsonSerializerOptions StatusJsonOptions = new() { WriteIndented = true };
 
@@ -574,6 +579,96 @@ public sealed class FanService : IDisposable
         catch { }
         finally { Marshal.FreeHGlobal(buf); }
         return map;
+    }
+
+    private void EnsureGpuLoadCounter()
+    {
+        if (_gpuLoadPdhReady || _gpuLoadPdhFailed) return;
+        try
+        {
+            uint st = PdhOpenQueryW(null, IntPtr.Zero, out _gpuLoadQuery);
+            if (st != 0)
+            {
+                _gpuLoadPdhFailed = true;
+                return;
+            }
+            st = PdhAddEnglishCounterW(_gpuLoadQuery, "\\GPU Engine(*)\\Utilization Percentage", IntPtr.Zero, out _gpuLoadCounter);
+            if (st != 0)
+                st = PdhAddCounterW(_gpuLoadQuery, "\\GPU Engine(*)\\Utilization Percentage", IntPtr.Zero, out _gpuLoadCounter);
+            if (st != 0)
+            {
+                PdhCloseQuery(_gpuLoadQuery);
+                _gpuLoadQuery = IntPtr.Zero;
+                _gpuLoadPdhFailed = true;
+                return;
+            }
+            _gpuLoadPdhReady = true;
+        }
+        catch { _gpuLoadPdhFailed = true; }
+    }
+
+    private static string ParseGpuEngineKey(string instance)
+    {
+        if (string.IsNullOrEmpty(instance)) return "";
+        int luid = instance.IndexOf("luid_", StringComparison.OrdinalIgnoreCase);
+        if (luid >= 0) return instance.Substring(luid);
+        int p = instance.IndexOf("pid_", StringComparison.OrdinalIgnoreCase);
+        if (p >= 0)
+        {
+            int u = instance.IndexOf('_', p + 4);
+            if (u >= 0) return instance.Substring(u + 1);
+        }
+        return instance;
+    }
+
+    /// <summary>LHM 读不到核显/APU 的 GPU 占用时，回退到 Windows GPU Engine 计数器，取最忙引擎的占用（0–100）。</summary>
+    private double? ReadGpuOverallLoadFromPdh()
+    {
+        EnsureGpuLoadCounter();
+        if (!_gpuLoadPdhReady) return null;
+        if (!_gpuLoadPdhPrimed)
+        {
+            PdhCollectQueryData(_gpuLoadQuery);
+            _gpuLoadPdhPrimed = true;
+            return null;
+        }
+        if (PdhCollectQueryData(_gpuLoadQuery) != 0) return null;
+
+        uint size = 0, count = 0;
+        uint st = PdhGetFormattedCounterArrayW(_gpuLoadCounter, PDH_FMT_DOUBLE, ref size, out count, IntPtr.Zero);
+        if (st != PDH_MORE_DATA || size == 0) return null;
+
+        IntPtr buf = Marshal.AllocHGlobal((int)size);
+        try
+        {
+            st = PdhGetFormattedCounterArrayW(_gpuLoadCounter, PDH_FMT_DOUBLE, ref size, out count, buf);
+            if (st != 0 || count == 0) return null;
+            int stride = Marshal.SizeOf<PDH_FMT_COUNTERVALUE_ITEM>();
+            var byEngine = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            bool sawAny = false;
+            for (uint i = 0; i < count; i++)
+            {
+                var item = Marshal.PtrToStructure<PDH_FMT_COUNTERVALUE_ITEM>(
+                    IntPtr.Add(buf, checked((int)(i * (uint)stride))));
+                uint cs = item.FmtValue.CStatus;
+                if (cs != 0 && cs != 1) continue;
+                double val = item.FmtValue.DoubleValue;
+                if (double.IsNaN(val) || double.IsInfinity(val) || val < 0 || val > 1000) continue;
+                string inst = item.SzName == IntPtr.Zero ? null : Marshal.PtrToStringUni(item.SzName);
+                string key = ParseGpuEngineKey(inst);
+                if (key.Length == 0) continue;
+                sawAny = true;
+                byEngine.TryGetValue(key, out double cur);
+                byEngine[key] = cur + Math.Max(0, val);
+            }
+            if (!sawAny) return null;
+            double max = 0;
+            foreach (var kv in byEngine)
+                if (kv.Value > max) max = kv.Value;
+            return Math.Clamp(max, 0, 100);
+        }
+        catch { return null; }
+        finally { Marshal.FreeHGlobal(buf); }
     }
 
     private static List<ProcRankEntry> TopN(Dictionary<string, double> values,
@@ -965,6 +1060,7 @@ public sealed class FanService : IDisposable
     private IHardware _mbHw;
     private IHardware _sioHw;
     private IHardware _gpuHw;
+    private int _gpuPrimaryScore = -1;
     private readonly List<IHardware> _mbSubHws = new();
     private readonly List<IHardware> _gpuHws = new();
     private AdlxGpuFan _gpuAdlx;
@@ -1022,10 +1118,15 @@ public sealed class FanService : IDisposable
             sb.AppendLine($"GPU 温度: {(s?.GpuTemp.HasValue == true ? $"{s.GpuTemp.Value:0.0} ℃" : "--")} | 来源: {_lastGpuTempSource} | 说明: {_lastGpuTempReason}");
             sb.AppendLine($"CPU 核心最高温: {(s?.CpuCoreMax.HasValue == true ? $"{s.CpuCoreMax.Value:0.0} ℃" : "--")} | GPU 热点: {(s?.GpuHotspot.HasValue == true ? $"{s.GpuHotspot.Value:0.0} ℃" : "--")}");
             sb.AppendLine($"Latest.Error: {s?.Error ?? "(无)"}");
-            sb.AppendLine($"主显卡(_gpuHw): {(_gpuHw == null ? "(无)" : $"[{_gpuHw.HardwareType}] {_gpuHw.Name}")}");
+            sb.AppendLine($"主显卡(_gpuHw): {(_gpuHw == null ? "(无)" : $"[{_gpuHw.HardwareType}] {_gpuHw.Name} | 分类={(IsIntegratedGpu(_gpuHw) ? "核显" : "独显")} | 评分={_gpuPrimaryScore}")}");
             sb.AppendLine($"LHM 枚举 GPU 数量: {_gpuHws.Count}");
             foreach (var g in _gpuHws)
-                sb.AppendLine($"  - [{g.HardwareType}] {g.Name} | 分类={(IsIntegratedGpu(g) ? "核显" : "独显")} | 当前温度={(ReadGpuTempFromHw(g).HasValue ? $"{ReadGpuTempFromHw(g)!.Value:0.0} ℃" : "--")}");
+            {
+                double? gt = ReadGpuTempFromHw(g);
+                double? gl = Read(g, SensorType.Load, "GPU Core");
+                double? gp = ReadAny(g, SensorType.Power, "GPU Package", "GPU Power", "GPU PPT", "GPU Board Power");
+                sb.AppendLine($"  - [{g.HardwareType}] {g.Name} | 分类={(IsIntegratedGpu(g) ? "核显" : "独显")} | 温度={(gt.HasValue ? $"{gt.Value:0.0} ℃" : "--")} | 负载={(gl.HasValue ? $"{gl.Value:0}%" : "--")} | 功耗={(gp.HasValue ? $"{gp.Value:0.0}W" : "--")}");
+            }
             sb.AppendLine($"主板: {(_mbHw?.Name ?? "(无)")} | SuperIO/控制: {(_sioHw?.Name ?? "(无)")} | 主板子硬件数: {_mbSubHws.Count}");
             sb.AppendLine();
 
@@ -1183,11 +1284,16 @@ public sealed class FanService : IDisposable
                 case HardwareType.GpuNvidia:
                 case HardwareType.GpuAmd:
                 case HardwareType.GpuIntel:
-                    // 保留全部显卡（核显 + 独显），混合输出模式下某一颗读不到时回退另一颗
+                    // 保留全部显卡（核显 + 独显）：
+                    // 混合输出/显卡直连时都优先独显；独显无传感器时再回退核显，避免 AMD 核显+RX/RTX 被误当成主显卡
                     if (!_gpuHws.Contains(hw)) _gpuHws.Add(hw);
-                    // 多显卡机器（如独显 + 核显）优先选独显，避免被后枚举到的核显覆盖
-                    if (_gpuHw == null || GpuPriority(hw.HardwareType) > GpuPriority(_gpuHw.HardwareType))
+                    try { hw.Update(); } catch { }
+                    int score = GpuSelectionScore(hw);
+                    if (_gpuHw == null || score > _gpuPrimaryScore)
+                    {
                         _gpuHw = hw;
+                        _gpuPrimaryScore = score;
+                    }
                     break;
                 case HardwareType.Memory:
                     if (hw.Name != "Virtual Memory" && hw.Name != "Total Memory")
@@ -1286,18 +1392,34 @@ public sealed class FanService : IDisposable
         GetCfg(ch);
     }
 
-    private static int GpuPriority(HardwareType type)
+    private static int GpuSelectionScore(IHardware g)
     {
-        switch (type)
+        if (g == null) return -1;
+        int score = IsIntegratedGpu(g) ? 10 : 100;
+        switch (g.HardwareType)
         {
-            case HardwareType.GpuNvidia:
-            case HardwareType.GpuAmd:
-                return 2;
-            case HardwareType.GpuIntel:
-                return 1;
-            default:
-                return 0;
+            case HardwareType.GpuNvidia: score += 3; break;
+            case HardwareType.GpuAmd: score += 2; break;
+            case HardwareType.GpuIntel: score += 1; break;
         }
+        try
+        {
+            if (ReadGpuTempFromHw(g).HasValue) score += 2;
+            if (Read(g, SensorType.Load, "GPU Core").HasValue) score += 2;
+            if (ReadAny(g, SensorType.Power, "GPU Package", "GPU Power", "GPU PPT", "GPU Board Power").HasValue) score += 1;
+            if (Read(g, SensorType.Clock, "GPU Core").HasValue) score += 1;
+        }
+        catch { }
+        return score;
+    }
+
+    private List<IHardware> OrderedGpuHws()
+    {
+        var list = new List<IHardware>();
+        if (_gpuHw != null) list.Add(_gpuHw);
+        foreach (var g in _gpuHws.OrderByDescending(GpuSelectionScore))
+            if (!list.Contains(g)) list.Add(g);
+        return list;
     }
 
     private static string ClassifyKind(string lhmName)
@@ -1564,54 +1686,123 @@ public sealed class FanService : IDisposable
         source = "";
         reason = "";
         string mode = string.IsNullOrWhiteSpace(_cfg?.GpuTempSource) ? "auto" : _cfg.GpuTempSource.Trim().ToLowerInvariant();
-        var ordered = new List<IHardware>();
-        if (mode == "dgpu")
-        {
-            ordered.AddRange(_gpuHws.Where(IsDiscreteGpu));
-        }
-        else if (mode == "igpu")
-        {
-            ordered.AddRange(_gpuHws.Where(IsIntegratedGpu));
-        }
-        else
-        {
-            if (_gpuHw != null) ordered.Add(_gpuHw);
-            foreach (var g in _gpuHws)
-                if (!ReferenceEquals(g, _gpuHw)) ordered.Add(g);
-        }
+        var orderedAll = OrderedGpuHws();
+        var discrete = orderedAll.Where(IsDiscreteGpu).ToList();
+        var integrated = orderedAll.Where(IsIntegratedGpu).ToList();
+        bool anyNvidia = orderedAll.Any(g => g.HardwareType == HardwareType.GpuNvidia);
+        string fbReason = "";
+        string lastSource = "";
 
-        foreach (var g in ordered)
+        double? TryHw(IHardware g)
         {
             double? v = ReadGpuTempFromHw(g);
             if (v.HasValue)
-            {
-                source = $"{(IsIntegratedGpu(g) ? "核显" : "独显")} · {g.Name}";
-                return v;
-            }
+                lastSource = $"{(IsIntegratedGpu(g) ? "核显" : "独显")} · {g.Name}";
+            return v;
         }
 
-        bool anyNvidia = _gpuHw?.HardwareType == HardwareType.GpuNvidia
-            || _gpuHws.Any(g => g.HardwareType == HardwareType.GpuNvidia);
-        string fbReason = "";
-        if ((mode == "auto" || mode == "dgpu" || ordered.Count == 0) && (anyNvidia || mode == "dgpu" || _gpuHws.Count == 0))
+        double? TryNvidiaFallback()
         {
-            var fb = NvidiaSmiFallback.Probe(false);
+            var fb = NvidiaSmiFallback.Query(false);
             if (fb.TempC.HasValue)
             {
-                source = "NVIDIA 驱动回退（nvidia-smi）";
+                lastSource = "NVIDIA 驱动回退（nvidia-smi）";
                 return fb.TempC;
             }
             if (!string.IsNullOrEmpty(fb.Detail)) fbReason = "nvidia-smi：" + fb.Detail;
+            return null;
         }
 
-        string baseReason;
-        if (_gpuHws.Count == 0 && _gpuHw == null) baseReason = "LHM 未枚举到任何 GPU";
-        else if (mode == "dgpu" && ordered.Count == 0) baseReason = "未检测到独显";
-        else if (mode == "igpu" && ordered.Count == 0) baseReason = "未检测到核显";
-        else baseReason = "显卡传感器没有有效温度读数";
-        reason = string.IsNullOrEmpty(fbReason) ? baseReason : baseReason + "；" + fbReason;
+        if (mode == "igpu")
+        {
+            foreach (var g in integrated)
+            {
+                double? v = TryHw(g);
+                if (v.HasValue) { source = lastSource; return v; }
+            }
+            source = "无";
+            reason = integrated.Count == 0 ? "未检测到核显" : "核显没有有效温度读数";
+            return null;
+        }
+
+        if (mode == "dgpu")
+        {
+            foreach (var g in discrete)
+            {
+                double? v = TryHw(g);
+                if (v.HasValue) { source = lastSource; return v; }
+            }
+            // 直连/混合输出下 LHM 偶尔枚举不到 NVIDIA 驱动传感器，先走 nvidia-smi，不要退回核显
+            var nv = TryNvidiaFallback();
+            if (nv.HasValue) { source = lastSource; return nv; }
+            source = "无";
+            reason = (discrete.Count == 0 && !anyNvidia ? "未检测到独显" : "独显没有有效温度读数")
+                + (string.IsNullOrEmpty(fbReason) ? "" : "；" + fbReason);
+            return null;
+        }
+
+        // auto：独显 → NVIDIA 驱动回退 → 核显。防止直连/混合本误拿核显温度当独显温度
+        foreach (var g in discrete)
+        {
+            double? v = TryHw(g);
+            if (v.HasValue) { source = lastSource; return v; }
+        }
+        if (anyNvidia || orderedAll.Count == 0)
+        {
+            var nv = TryNvidiaFallback();
+            if (nv.HasValue) { source = lastSource; return nv; }
+        }
+        foreach (var g in integrated)
+        {
+            double? v = TryHw(g);
+            if (v.HasValue) { source = lastSource; return v; }
+        }
+
         source = "无";
+        string baseReason = orderedAll.Count == 0
+            ? "LHM 未枚举到任何 GPU"
+            : "显卡传感器没有有效温度读数";
+        reason = string.IsNullOrEmpty(fbReason) ? baseReason : baseReason + "；" + fbReason;
         return null;
+    }
+
+    private double? ReadGpuMetric(SensorType type, params string[] names)
+    {
+        foreach (var g in OrderedGpuHws())
+        {
+            var v = ReadAny(g, type, names);
+            if (v.HasValue) return v;
+        }
+        return null;
+    }
+
+    private double? ReadGpuVoltage()
+    {
+        foreach (var g in OrderedGpuHws())
+        {
+            double? v = ReadAny(g, SensorType.Voltage, "GPU Core Voltage", "GPU Core", "GPU Voltage", "GPU VDDCR_VDD");
+            if (v.HasValue && v.Value > 0.1 && v.Value < 2.5) return v;
+            foreach (var vs in g.Sensors)
+            {
+                if (vs.SensorType == SensorType.Voltage && vs.Value.HasValue && vs.Value.Value > 0.1 && vs.Value.Value < 2.5)
+                    return vs.Value;
+            }
+        }
+        return null;
+    }
+
+    private (double? UsedMb, double? TotalMb) ReadGpuVram()
+    {
+        double? firstUsed = null, firstTotal = null;
+        foreach (var g in OrderedGpuHws())
+        {
+            var used = Read(g, SensorType.SmallData, "GPU Memory Used");
+            var total = Read(g, SensorType.SmallData, "GPU Memory Total");
+            if (used.HasValue && total.HasValue) return (used, total);
+            if (firstUsed == null && used.HasValue) firstUsed = used;
+            if (firstTotal == null && total.HasValue) firstTotal = total;
+        }
+        return (firstUsed, firstTotal);
     }
 
     private static double? ReadGpuTempFromHw(IHardware hw)
@@ -1636,13 +1827,20 @@ public sealed class FanService : IDisposable
     private static bool IsIntegratedGpu(IHardware g)
     {
         if (g == null) return false;
-        string n = (g.Name ?? "").ToLowerInvariant();
-        if (g.HardwareType == HardwareType.GpuIntel)
-            return !(n.Contains("arc a") || n.Contains("arc b") || n.Contains("arc pro"));
-        if (g.HardwareType == HardwareType.GpuAmd)
+        return IsIntegratedGpuName(g.HardwareType, g.Name);
+    }
+
+    private static bool IsIntegratedGpuName(HardwareType type, string name)
+    {
+        string n = (name ?? "").ToLowerInvariant();
+        if (type == HardwareType.GpuIntel)
+            return !(n.Contains("arc a") || n.Contains("arc b") || n.Contains("arc pro")
+                || n.Contains("arc(tm) a") || n.Contains("arc(tm) b") || n.Contains("arc(tm) pro"));
+        if (type == HardwareType.GpuAmd)
             return !(n.Contains("radeon rx") || n.Contains("radeon(tm) rx") || n.Contains("radeon pro")
-                || n.Contains("firepro") || n.Contains("navi") || n.Contains("rx 5") || n.Contains("rx 6")
-                || n.Contains("rx 7") || n.Contains("rx 8") || n.Contains("rx 9"));
+                || n.Contains("radeon pro w") || n.Contains("firepro") || n.Contains("navi")
+                || n.Contains("rx 5") || n.Contains("rx 6") || n.Contains("rx 7") || n.Contains("rx 8")
+                || n.Contains("rx 9") || n.Contains("radeon vii"));
         return false; // NVIDIA 全部按独显
     }
 
@@ -1786,23 +1984,30 @@ public sealed class FanService : IDisposable
         snap.GpuTemp = ReadGpuTemperature(out _lastGpuTempSource, out _lastGpuTempReason);
         snap.GpuTempSource = _lastGpuTempSource;
         snap.GpuTempReason = _lastGpuTempReason;
-        snap.GpuHotspot = Read(_gpuHw, SensorType.Temperature, "GPU Hot Spot");
-        snap.GpuLoad = Read(_gpuHw, SensorType.Load, "GPU Core");
-        snap.GpuPower = ReadAny(_gpuHw, SensorType.Power, "GPU Package", "GPU Power", "GPU PPT", "GPU Board Power");
-        double? gpuV = ReadAny(_gpuHw, SensorType.Voltage, "GPU Core Voltage", "GPU Core", "GPU Voltage", "GPU VDDCR_VDD");
-        if (!gpuV.HasValue && _gpuHw != null)
+        // 多显卡/显卡直连：各项指标按“独显优先”逐项回退，避免主显卡没有某项传感器时整项变成 --
+        snap.GpuHotspot = ReadGpuMetric(SensorType.Temperature, "GPU Hot Spot", "GPU Hotspot");
+        snap.GpuLoad = ReadGpuMetric(SensorType.Load, "GPU Core");
+        if (!snap.GpuLoad.HasValue) snap.GpuLoad = ReadGpuOverallLoadFromPdh();
+        snap.GpuPower = ReadGpuMetric(SensorType.Power, "GPU Package", "GPU Power", "GPU PPT", "GPU Board Power");
+        snap.GpuVoltage = ReadGpuVoltage();
+        snap.GpuClockMhz = ReadGpuMetric(SensorType.Clock, "GPU Core");
+        snap.GpuMemClockMhz = ReadGpuMetric(SensorType.Clock, "GPU Memory");
+        var gpuVram = ReadGpuVram();
+        snap.GpuVramUsedMb = gpuVram.UsedMb;
+        snap.GpuVramTotalMb = gpuVram.TotalMb;
+
+        bool hasNvidiaGpu = _gpuHw?.HardwareType == HardwareType.GpuNvidia
+            || _gpuHws.Any(g => g.HardwareType == HardwareType.GpuNvidia);
+        if (hasNvidiaGpu && (!snap.GpuLoad.HasValue || !snap.GpuPower.HasValue || !snap.GpuClockMhz.HasValue
+            || !snap.GpuVramUsedMb.HasValue || !snap.GpuVramTotalMb.HasValue))
         {
-            foreach (var vs in _gpuHw.Sensors)
-            {
-                if (vs.SensorType == SensorType.Voltage && vs.Value.HasValue && vs.Value.Value > 0.1 && vs.Value.Value < 2.5)
-                { gpuV = vs.Value; break; }
-            }
+            var nv = NvidiaSmiFallback.Query(false);
+            if (!snap.GpuLoad.HasValue && nv.LoadPct.HasValue) snap.GpuLoad = nv.LoadPct;
+            if (!snap.GpuPower.HasValue && nv.PowerW.HasValue) snap.GpuPower = nv.PowerW;
+            if (!snap.GpuClockMhz.HasValue && nv.ClockMhz.HasValue) snap.GpuClockMhz = nv.ClockMhz;
+            if (!snap.GpuVramUsedMb.HasValue && nv.VramUsedMb.HasValue) snap.GpuVramUsedMb = nv.VramUsedMb;
+            if (!snap.GpuVramTotalMb.HasValue && nv.VramTotalMb.HasValue) snap.GpuVramTotalMb = nv.VramTotalMb;
         }
-        snap.GpuVoltage = gpuV;
-        snap.GpuClockMhz = Read(_gpuHw, SensorType.Clock, "GPU Core");
-        snap.GpuMemClockMhz = Read(_gpuHw, SensorType.Clock, "GPU Memory");
-        snap.GpuVramUsedMb = Read(_gpuHw, SensorType.SmallData, "GPU Memory Used");
-        snap.GpuVramTotalMb = Read(_gpuHw, SensorType.SmallData, "GPU Memory Total");
         if (snap.GpuVramUsedMb.HasValue && snap.GpuVramTotalMb.HasValue && snap.GpuVramTotalMb.Value > 0)
             snap.GpuVramPct = Math.Clamp(snap.GpuVramUsedMb.Value / snap.GpuVramTotalMb.Value * 100.0, 0, 100);
 
@@ -2568,6 +2773,10 @@ public sealed class FanService : IDisposable
             }
             try { _gpuAdlx?.Dispose(); } catch { }
             _gpuAdlx = null;
+            try { if (_gpuQuery != IntPtr.Zero) PdhCloseQuery(_gpuQuery); } catch { }
+            _gpuQuery = IntPtr.Zero;
+            try { if (_gpuLoadQuery != IntPtr.Zero) PdhCloseQuery(_gpuLoadQuery); } catch { }
+            _gpuLoadQuery = IntPtr.Zero;
             try { _computer.Close(); } catch { }
                     }
     }

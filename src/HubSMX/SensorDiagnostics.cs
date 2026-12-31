@@ -79,18 +79,29 @@ public static class AcpiThermalReader
     }
 }
 
-/// <summary>NVIDIA 驱动 nvidia-smi 回退：LHM/NVAPI 在某些混合输出笔记本上枚举不到独显温度时尝试。</summary>
+public sealed class NvidiaSmiSnapshot
+{
+    public double? TempC;
+    public double? LoadPct;
+    public double? PowerW;
+    public double? VramUsedMb;
+    public double? VramTotalMb;
+    public double? ClockMhz;
+    public string Detail = "未探测";
+}
+
+/// <summary>NVIDIA 驱动 nvidia-smi 回退：LHM/NVAPI 在某些混合输出笔记本上枚举不到独显传感器时尝试。</summary>
 public static class NvidiaSmiFallback
 {
     private static readonly object Sync = new();
-    private static ThermalProbeResult _cache = new() { Detail = "未探测" };
+    private static NvidiaSmiSnapshot _cache = new() { Detail = "未探测" };
     private static DateTime _cacheAt = DateTime.MinValue;
 
-    public static ThermalProbeResult Probe(bool force)
+    public static NvidiaSmiSnapshot Query(bool force)
     {
         lock (Sync)
         {
-            if (!force && (DateTime.UtcNow - _cacheAt).TotalSeconds < 4.0) return _cache;
+            if (!force && (DateTime.UtcNow - _cacheAt).TotalSeconds < 3.0) return _cache;
             var result = ReadNow();
             _cache = result;
             _cacheAt = DateTime.UtcNow;
@@ -98,9 +109,23 @@ public static class NvidiaSmiFallback
         }
     }
 
-    private static ThermalProbeResult ReadNow()
+    public static ThermalProbeResult Probe(bool force)
     {
-        var res = new ThermalProbeResult();
+        var q = Query(force);
+        return new ThermalProbeResult { TempC = q.TempC, Detail = q.Detail };
+    }
+
+    private static double? ParseField(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        string t = text.Trim();
+        if (t.StartsWith("[", StringComparison.Ordinal)) return null;
+        return double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : null;
+    }
+
+    private static NvidiaSmiSnapshot ReadNow()
+    {
+        var res = new NvidiaSmiSnapshot();
         try
         {
             string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "nvidia-smi.exe");
@@ -108,7 +133,7 @@ public static class NvidiaSmiFallback
             var psi = new ProcessStartInfo
             {
                 FileName = exe,
-                Arguments = "--query-gpu=temperature.gpu --format=csv,noheader,nounits",
+                Arguments = "--query-gpu=temperature.gpu,utilization.gpu,power.draw,memory.used,memory.total,clocks.current.graphics --format=csv,noheader,nounits",
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -120,7 +145,7 @@ public static class NvidiaSmiFallback
                 res.Detail = "无法启动 nvidia-smi";
                 return res;
             }
-            if (!p.WaitForExit(1500))
+            if (!p.WaitForExit(2000))
             {
                 try { p.Kill(true); } catch { try { p.Kill(); } catch { } }
                 res.Detail = "nvidia-smi 执行超时";
@@ -133,20 +158,46 @@ public static class NvidiaSmiFallback
                 res.Detail = $"退出码 {p.ExitCode}: {err.Trim()}";
                 return res;
             }
-            var temps = new List<string>();
-            double? max = null;
+            bool parsedAny = false;
             foreach (var rawLine in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 string line = rawLine.Trim();
                 if (line.Length == 0) continue;
-                if (double.TryParse(line, NumberStyles.Float, CultureInfo.InvariantCulture, out double t) && t > 0 && t < 150)
-                {
-                    temps.Add($"{t:0.0}℃");
-                    if (!max.HasValue || t > max.Value) max = t;
-                }
+                string[] cols = line.Split(',');
+                if (cols.Length < 6) continue;
+                double? temp = ParseField(cols[0]);
+                double? load = ParseField(cols[1]);
+                double? power = ParseField(cols[2]);
+                double? used = ParseField(cols[3]);
+                double? total = ParseField(cols[4]);
+                double? clock = ParseField(cols[5]);
+                if (temp.HasValue && (temp.Value <= 0 || temp.Value >= 150)) temp = null;
+                if (load.HasValue) load = Math.Clamp(load.Value, 0, 100);
+                if (power.HasValue && (power.Value < 0 || power.Value > 2000)) power = null;
+                if (used.HasValue && used.Value < 0) used = null;
+                if (total.HasValue && total.Value <= 0) total = null;
+                if (clock.HasValue && (clock.Value <= 0 || clock.Value > 10000)) clock = null;
+                res.TempC = temp;
+                res.LoadPct = load;
+                res.PowerW = power;
+                res.VramUsedMb = used;
+                res.VramTotalMb = total;
+                res.ClockMhz = clock;
+                parsedAny = temp.HasValue || load.HasValue || power.HasValue || used.HasValue || clock.HasValue;
+                if (parsedAny) break;
             }
-            res.TempC = max;
-            res.Detail = temps.Count > 0 ? "GPU 温度: " + string.Join(", ", temps) : "无有效输出";
+            if (!parsedAny)
+            {
+                res.Detail = "无有效输出";
+                return res;
+            }
+            var parts = new List<string>();
+            if (res.TempC.HasValue) parts.Add($"温度 {res.TempC.Value:0.0}℃");
+            if (res.LoadPct.HasValue) parts.Add($"占用 {res.LoadPct.Value:0}%");
+            if (res.PowerW.HasValue) parts.Add($"功耗 {res.PowerW.Value:0.0}W");
+            if (res.VramUsedMb.HasValue && res.VramTotalMb.HasValue) parts.Add($"显存 {res.VramUsedMb.Value:0}/{res.VramTotalMb.Value:0}MB");
+            if (res.ClockMhz.HasValue) parts.Add($"频率 {res.ClockMhz.Value:0}MHz");
+            res.Detail = parts.Count > 0 ? "GPU " + string.Join(" · ", parts) : "无有效输出";
         }
         catch (Exception ex)
         {
