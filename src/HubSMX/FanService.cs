@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using LibreHardwareMonitor.Hardware;
@@ -45,6 +46,8 @@ public sealed class SensorSnapshot
     public string Error;
 
     public double? CpuTemp;
+    public string CpuTempSource;
+    public string CpuTempReason;
     public double? CpuCoreMax;
     public double? CpuLoad;
     public double? CpuPower;
@@ -52,6 +55,8 @@ public sealed class SensorSnapshot
     public double? CpuVoltage;
     public double? CpuSocketTemp;
     public double? GpuTemp;
+    public string GpuTempSource;
+    public string GpuTempReason;
     public double? GpuHotspot;
     public double? GpuLoad;
     public double? GpuPower;
@@ -952,8 +957,20 @@ public sealed class FanService : IDisposable
     private IHardware _mbHw;
     private IHardware _sioHw;
     private IHardware _gpuHw;
+    private readonly List<IHardware> _mbSubHws = new();
+    private readonly List<IHardware> _gpuHws = new();
     private AdlxGpuFan _gpuAdlx;
     private IHardware _memTotalHw;
+    private string _lastCpuTempSource = "";
+    private string _lastGpuTempSource = "";
+    private string _lastCpuTempReason = "";
+    private string _lastGpuTempReason = "";
+
+    public string CpuTempSourceInfo => _lastCpuTempSource;
+    public string GpuTempSourceInfo => _lastGpuTempSource;
+    public string CpuTempReasonInfo => _lastCpuTempReason;
+    public string GpuTempReasonInfo => _lastGpuTempReason;
+    public IReadOnlyList<IHardware> GpuHardwareList => _gpuHws;
 
     private readonly List<double> _cpuHist = new();
     private readonly List<double> _gpuHist = new();
@@ -981,6 +998,77 @@ public sealed class FanService : IDisposable
     public string HwSummary { get; private set; } = "";
     public string CpuName { get; private set; } = "CPU";
     public string GpuName { get; private set; } = "GPU";
+
+    /// <summary>供“生成诊断报告”使用：输出当前采样状态、全部 LHM 硬件/传感器树及温度回退探测结果。</summary>
+    public string BuildHardwareTreeDump()
+    {
+        var sb = new StringBuilder();
+        lock (_pollLock)
+        {
+            var s = Latest;
+            sb.AppendLine("== 采样摘要 ==");
+            sb.AppendLine($"CPU 温度: {(s?.CpuTemp.HasValue == true ? $"{s.CpuTemp.Value:0.0} ℃" : "--")} | 来源: {_lastCpuTempSource} | 说明: {_lastCpuTempReason}");
+            sb.AppendLine($"GPU 温度: {(s?.GpuTemp.HasValue == true ? $"{s.GpuTemp.Value:0.0} ℃" : "--")} | 来源: {_lastGpuTempSource} | 说明: {_lastGpuTempReason}");
+            sb.AppendLine($"CPU 核心最高温: {(s?.CpuCoreMax.HasValue == true ? $"{s.CpuCoreMax.Value:0.0} ℃" : "--")} | GPU 热点: {(s?.GpuHotspot.HasValue == true ? $"{s.GpuHotspot.Value:0.0} ℃" : "--")}");
+            sb.AppendLine($"Latest.Error: {s?.Error ?? "(无)"}");
+            sb.AppendLine($"主显卡(_gpuHw): {(_gpuHw == null ? "(无)" : $"[{_gpuHw.HardwareType}] {_gpuHw.Name}")}");
+            sb.AppendLine($"LHM 枚举 GPU 数量: {_gpuHws.Count}");
+            foreach (var g in _gpuHws)
+                sb.AppendLine($"  - [{g.HardwareType}] {g.Name} | 分类={(IsIntegratedGpu(g) ? "核显" : "独显")} | 当前温度={(ReadGpuTempFromHw(g).HasValue ? $"{ReadGpuTempFromHw(g)!.Value:0.0} ℃" : "--")}");
+            sb.AppendLine($"主板: {(_mbHw?.Name ?? "(无)")} | SuperIO/控制: {(_sioHw?.Name ?? "(无)")} | 主板子硬件数: {_mbSubHws.Count}");
+            sb.AppendLine();
+
+            sb.AppendLine("== LibreHardwareMonitor 硬件树 ==");
+            try
+            {
+                foreach (var hw in _computer.Hardware)
+                    DumpHardwareTree(sb, hw, 0);
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("枚举硬件树异常: " + ex);
+            }
+            sb.AppendLine();
+
+            sb.AppendLine("== 温度回退探测 ==");
+            var acpi = AcpiThermalReader.Probe(true);
+            sb.AppendLine($"ACPI 温区: {(acpi.TempC.HasValue ? $"{acpi.TempC.Value:0.0} ℃" : "--")} | {acpi.Detail}");
+            var nv = NvidiaSmiFallback.Probe(true);
+            sb.AppendLine($"nvidia-smi: {(nv.TempC.HasValue ? $"{nv.TempC.Value:0.0} ℃" : "--")} | {nv.Detail}");
+        }
+        return sb.ToString();
+    }
+
+    private static void DumpHardwareTree(StringBuilder sb, IHardware hw, int depth)
+    {
+        string pad = new string(' ', depth * 2);
+        try
+        {
+            sb.AppendLine($"{pad}[{hw.HardwareType}] {hw.Name} | Identifier={hw.Identifier}");
+            try { hw.Update(); } catch (Exception ex) { sb.AppendLine($"{pad}  Update 异常: {ex.GetType().Name}: {ex.Message}"); }
+            try
+            {
+                foreach (var sensor in hw.Sensors)
+                {
+                    string val = sensor.Value.HasValue ? sensor.Value.Value.ToString("0.###", CultureInfo.InvariantCulture) : "null";
+                    string extra = "";
+                    if (sensor.SensorType == SensorType.Control && sensor.Control != null)
+                    {
+                        try { extra = $" | ControlMode={sensor.Control.ControlMode} Min={sensor.Control.MinSoftwareValue} Max={sensor.Control.MaxSoftwareValue}"; }
+                        catch { }
+                    }
+                    sb.AppendLine($"{pad}  Sensor [{sensor.SensorType}] {sensor.Name} = {val}{extra}");
+                }
+            }
+            catch (Exception ex) { sb.AppendLine($"{pad}  读取传感器异常: {ex.GetType().Name}: {ex.Message}"); }
+            foreach (var sub in hw.SubHardware)
+                DumpHardwareTree(sb, sub, depth + 1);
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine($"{pad}读取硬件异常: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
 
     /// <summary>系统从睡眠/休眠唤醒后调用：清掉缓存的写入状态并立刻重放当前模式（睡眠常会把主板 PWM 重置回 BIOS 默认）。</summary>
     public void OnSystemResume()
@@ -1071,6 +1159,8 @@ public sealed class FanService : IDisposable
                 case HardwareType.GpuNvidia:
                 case HardwareType.GpuAmd:
                 case HardwareType.GpuIntel:
+                    // 保留全部显卡（核显 + 独显），混合输出模式下某一颗读不到时回退另一颗
+                    if (!_gpuHws.Contains(hw)) _gpuHws.Add(hw);
                     // 多显卡机器（如独显 + 核显）优先选独显，避免被后枚举到的核显覆盖
                     if (_gpuHw == null || GpuPriority(hw.HardwareType) > GpuPriority(_gpuHw.HardwareType))
                         _gpuHw = hw;
@@ -1095,6 +1185,7 @@ public sealed class FanService : IDisposable
             _mbHw.Update();
             foreach (var sub in _mbHw.SubHardware)
             {
+                if (!_mbSubHws.Contains(sub)) _mbSubHws.Add(sub);
                 sub.Update();
                 if (_sioHw == null && sub.Sensors.Any(s => s.SensorType == SensorType.Control))
                     _sioHw = sub;
@@ -1390,6 +1481,149 @@ public sealed class FanService : IDisposable
         return max;
     }
 
+    /// <summary>CPU 温度：LHM CPU → 主板/EC/SuperIO → ACPI 温区；可通过设置限定来源。</summary>
+    private double? ReadCpuTemperature(out string source, out string reason)
+    {
+        source = "";
+        reason = "";
+        string mode = string.IsNullOrWhiteSpace(_cfg?.CpuTempSource) ? "auto" : _cfg.CpuTempSource.Trim().ToLowerInvariant();
+        bool allowHw = mode != "acpi";
+        bool allowAcpi = mode != "lhm";
+
+        if (allowHw)
+        {
+            double? v = ReadCpuPackageTemp(_cpuHw);
+            if (v.HasValue && v.Value > 0 && v.Value < 150)
+            {
+                source = "LHM · CPU";
+                return v;
+            }
+
+            var boardCandidates = new List<IHardware>();
+            if (_sioHw != null) boardCandidates.Add(_sioHw);
+            foreach (var sub in _mbSubHws)
+                if (!boardCandidates.Contains(sub)) boardCandidates.Add(sub);
+            if (_mbHw != null) boardCandidates.Add(_mbHw);
+            foreach (var bh in boardCandidates)
+            {
+                double? bv = ReadAny(bh, SensorType.Temperature,
+                    "CPU", "CPU Package", "CPU Temperature", "CPU Temp", "CPU Die", "CPU Core", "Tctl", "Tdie");
+                if (bv.HasValue && bv.Value > 0 && bv.Value < 150)
+                {
+                    source = $"主板/EC · {bh.Name}";
+                    return bv;
+                }
+            }
+            reason = _cpuHw == null
+                ? "LHM 未枚举到 CPU 硬件"
+                : "LHM CPU 与主板/EC 均没有有效温度读数";
+        }
+
+        if (allowAcpi)
+        {
+            var r = AcpiThermalReader.Probe(false);
+            if (r.TempC.HasValue)
+            {
+                source = "ACPI 温区";
+                return r.TempC;
+            }
+            string d = "ACPI 温区不可用：" + r.Detail;
+            reason = string.IsNullOrEmpty(reason) ? d : reason + "；" + d;
+        }
+        if (string.IsNullOrEmpty(source)) source = "无";
+        return null;
+    }
+
+    /// <summary>显卡温度：枚举全部 GPU，独显优先失败后回退核显，再尝试 NVIDIA 驱动 nvidia-smi 回退。</summary>
+    private double? ReadGpuTemperature(out string source, out string reason)
+    {
+        source = "";
+        reason = "";
+        string mode = string.IsNullOrWhiteSpace(_cfg?.GpuTempSource) ? "auto" : _cfg.GpuTempSource.Trim().ToLowerInvariant();
+        var ordered = new List<IHardware>();
+        if (mode == "dgpu")
+        {
+            ordered.AddRange(_gpuHws.Where(IsDiscreteGpu));
+        }
+        else if (mode == "igpu")
+        {
+            ordered.AddRange(_gpuHws.Where(IsIntegratedGpu));
+        }
+        else
+        {
+            if (_gpuHw != null) ordered.Add(_gpuHw);
+            foreach (var g in _gpuHws)
+                if (!ReferenceEquals(g, _gpuHw)) ordered.Add(g);
+        }
+
+        foreach (var g in ordered)
+        {
+            double? v = ReadGpuTempFromHw(g);
+            if (v.HasValue)
+            {
+                source = $"{(IsIntegratedGpu(g) ? "核显" : "独显")} · {g.Name}";
+                return v;
+            }
+        }
+
+        bool anyNvidia = _gpuHw?.HardwareType == HardwareType.GpuNvidia
+            || _gpuHws.Any(g => g.HardwareType == HardwareType.GpuNvidia);
+        string fbReason = "";
+        if ((mode == "auto" || mode == "dgpu" || ordered.Count == 0) && (anyNvidia || mode == "dgpu" || _gpuHws.Count == 0))
+        {
+            var fb = NvidiaSmiFallback.Probe(false);
+            if (fb.TempC.HasValue)
+            {
+                source = "NVIDIA 驱动回退（nvidia-smi）";
+                return fb.TempC;
+            }
+            if (!string.IsNullOrEmpty(fb.Detail)) fbReason = "nvidia-smi：" + fb.Detail;
+        }
+
+        string baseReason;
+        if (_gpuHws.Count == 0 && _gpuHw == null) baseReason = "LHM 未枚举到任何 GPU";
+        else if (mode == "dgpu" && ordered.Count == 0) baseReason = "未检测到独显";
+        else if (mode == "igpu" && ordered.Count == 0) baseReason = "未检测到核显";
+        else baseReason = "显卡传感器没有有效温度读数";
+        reason = string.IsNullOrEmpty(fbReason) ? baseReason : baseReason + "；" + fbReason;
+        source = "无";
+        return null;
+    }
+
+    private static double? ReadGpuTempFromHw(IHardware hw)
+    {
+        if (hw == null) return null;
+        double? v = ReadAny(hw, SensorType.Temperature,
+            "GPU Core", "GPU Temperature", "GPU Temp", "GPU Hotspot", "GPU Hot Spot");
+        if (v.HasValue && v.Value > 0 && v.Value < 150) return v;
+        double? max = null;
+        foreach (var s in hw.Sensors)
+        {
+            if (s.SensorType != SensorType.Temperature || !s.Value.HasValue) continue;
+            string n = s.Name ?? "";
+            if (n.StartsWith("Distance", StringComparison.OrdinalIgnoreCase)) continue;
+            double val = s.Value.Value;
+            if (val <= 0 || val >= 150) continue;
+            if (!max.HasValue || val > max.Value) max = val;
+        }
+        return max;
+    }
+
+    private static bool IsIntegratedGpu(IHardware g)
+    {
+        if (g == null) return false;
+        string n = (g.Name ?? "").ToLowerInvariant();
+        if (g.HardwareType == HardwareType.GpuIntel)
+            return !(n.Contains("arc a") || n.Contains("arc b") || n.Contains("arc pro"));
+        if (g.HardwareType == HardwareType.GpuAmd)
+            return !(n.Contains("radeon rx") || n.Contains("radeon(tm) rx") || n.Contains("radeon pro")
+                || n.Contains("firepro") || n.Contains("navi") || n.Contains("rx 5") || n.Contains("rx 6")
+                || n.Contains("rx 7") || n.Contains("rx 8") || n.Contains("rx 9"));
+        return false; // NVIDIA 全部按独显
+    }
+
+    private static bool IsDiscreteGpu(IHardware g) => !IsIntegratedGpu(g);
+
     private static double? ReadCpuCoreMaxTemp(IHardware hw)
     {
         if (hw == null) return null;
@@ -1460,11 +1694,22 @@ public sealed class FanService : IDisposable
             if (_mbHw != null)
             {
                 _mbHw.Update();
-                foreach (var sub in _mbHw.SubHardware) sub.Update();
+                foreach (var sub in _mbHw.SubHardware)
+                {
+                    if (!_mbSubHws.Contains(sub)) _mbSubHws.Add(sub);
+                    sub.Update();
+                }
             }
         }
         catch { }
-        try { _gpuHw?.Update(); } catch { }
+        foreach (var gh in _gpuHws)
+        {
+            try { gh.Update(); } catch { }
+        }
+        if (_gpuHws.Count == 0)
+        {
+            try { _gpuHw?.Update(); } catch { }
+        }
         if (_tick % 2 == 1)
         {
             foreach (var m in _memHws)
@@ -1484,7 +1729,9 @@ public sealed class FanService : IDisposable
 
         var snap = new SensorSnapshot { Time = DateTime.Now, Ready = true };
 
-        snap.CpuTemp = ReadCpuPackageTemp(_cpuHw);
+        snap.CpuTemp = ReadCpuTemperature(out _lastCpuTempSource, out _lastCpuTempReason);
+        snap.CpuTempSource = _lastCpuTempSource;
+        snap.CpuTempReason = _lastCpuTempReason;
         snap.CpuCoreMax = ReadCpuCoreMaxTemp(_cpuHw);
         snap.CpuLoad = ReadAny(_cpuHw, SensorType.Load, "CPU Total");
         snap.CpuPower = ReadAny(_cpuHw, SensorType.Power,
@@ -1509,7 +1756,9 @@ public sealed class FanService : IDisposable
             snap.CpuClockMhz = maxClock;
         }
 
-        snap.GpuTemp = Read(_gpuHw, SensorType.Temperature, "GPU Core");
+        snap.GpuTemp = ReadGpuTemperature(out _lastGpuTempSource, out _lastGpuTempReason);
+        snap.GpuTempSource = _lastGpuTempSource;
+        snap.GpuTempReason = _lastGpuTempReason;
         snap.GpuHotspot = Read(_gpuHw, SensorType.Temperature, "GPU Hot Spot");
         snap.GpuLoad = Read(_gpuHw, SensorType.Load, "GPU Core");
         snap.GpuPower = ReadAny(_gpuHw, SensorType.Power, "GPU Package", "GPU Power", "GPU PPT", "GPU Board Power");

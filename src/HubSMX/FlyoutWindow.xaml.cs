@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -124,6 +125,7 @@ public partial class FlyoutWindow : Window
     private bool _brightSyncing;
     private bool _brightUiInitialized;
     private bool _brightAll;
+    private string _lastDiagReportPath = "";
 
     // ---- 外设识别 / 全屏悬浮看板 / FPS ----
     private PeripheralService _periph;
@@ -1164,16 +1166,19 @@ public partial class FlyoutWindow : Window
         TxtGpuPowerModel.ToolTip = gpuPowerModel;
 
         SetTempTile(s.CpuTemp, TxtCpuTemp, SparkCpu, s.CpuTempHistory);
+        UpdateTempDiagButton(BtnCpuDiag, TxtCpuTemp, s.CpuTemp.HasValue, s.CpuTempSource, s.CpuTempReason);
         TxtCpuSub.Text = JoinLines(
             s.CpuLoad.HasValue ? $"负载 {s.CpuLoad.Value:0}%" : null,
             s.CpuPower.HasValue ? $"{s.CpuPower.Value:0} W" : null,
             s.CpuClockMhz.HasValue ? $"{s.CpuClockMhz.Value / 1000.0:0.##} GHz" : null);
 
         SetTempTile(s.GpuTemp, TxtGpuTemp, SparkGpu, s.GpuTempHistory);
+        UpdateTempDiagButton(BtnGpuDiag, TxtGpuTemp, s.GpuTemp.HasValue, s.GpuTempSource, s.GpuTempReason);
         TxtGpuSub.Text = JoinLines(
             s.GpuLoad.HasValue ? $"负载 {s.GpuLoad.Value:0}%" : null,
             s.GpuPower.HasValue ? $"{s.GpuPower.Value:0} W" : null,
             s.GpuClockMhz.HasValue ? $"{s.GpuClockMhz.Value / 1000.0:0.##} GHz" : null);
+        UpdateDiagSourceInfo(s);
 
         // 主面板上的副传感器行已移到设置页“附加参数”区域，可按开关添加到任务栏
         if (PageSettings.Visibility == Visibility.Visible) UpdateTaskbarItemValues(s);
@@ -3168,6 +3173,7 @@ private static string FanTabLabel(ChannelView v)
         StyleToggle(SetTrayPromote, _cfg.TrayPromoted);
         foreach (var kv in _pollButtons) SetChipActive(kv.Value, kv.Key == _cfg.PollMs);
         TxtHwInfo.Text = "硬件：" + _svc.HwSummary;
+        SyncDiagnosticsUi();
         foreach (var kv in _taskbarItemButtons)
         {
             bool on = TaskbarItems.IsOn(_cfg, kv.Key);
@@ -3177,6 +3183,128 @@ private static string FanTabLabel(ChannelView v)
         TxtTaskbarItemHint.Text = _cfg.ShowTaskbarStrip ? "右侧实时数值（点选开关）" : "先打开上方任务栏看板";
         TxtTaskbarItemHint.Opacity = _cfg.ShowTaskbarStrip ? 1 : 0.6;
         if (TaskbarItemPanel != null) TaskbarItemPanel.Opacity = _cfg.ShowTaskbarStrip ? 1 : 0.55;
+    }
+
+    private void SyncDiagnosticsUi()
+    {
+        string cpu = string.IsNullOrWhiteSpace(_cfg.CpuTempSource) ? "auto" : _cfg.CpuTempSource.Trim().ToLowerInvariant();
+        string gpu = string.IsNullOrWhiteSpace(_cfg.GpuTempSource) ? "auto" : _cfg.GpuTempSource.Trim().ToLowerInvariant();
+        SetChipActive(SetCpuTempAuto, cpu == "auto");
+        SetChipActive(SetCpuTempHw, cpu == "lhm");
+        SetChipActive(SetCpuTempAcpi, cpu == "acpi");
+        SetChipActive(SetGpuTempAuto, gpu == "auto");
+        SetChipActive(SetGpuTempDgpu, gpu == "dgpu");
+        SetChipActive(SetGpuTempIgpu, gpu == "igpu");
+        UpdateDiagSourceInfo(_svc?.Latest);
+    }
+
+    private void UpdateDiagSourceInfo(SensorSnapshot s)
+    {
+        if (TxtDiagSourceInfo == null) return;
+        if (s == null || !s.Ready)
+        {
+            TxtDiagSourceInfo.Text = "当前：等待传感器首次采样…";
+            return;
+        }
+        string cpu = s.CpuTemp.HasValue
+            ? $"{s.CpuTemp.Value:0.0}℃（{s.CpuTempSource ?? "未知来源"}）"
+            : $"读不到（{s.CpuTempReason ?? "无有效读数"}）";
+        string gpu = s.GpuTemp.HasValue
+            ? $"{s.GpuTemp.Value:0.0}℃（{s.GpuTempSource ?? "未知来源"}）"
+            : $"读不到（{s.GpuTempReason ?? "无有效读数"}）";
+        TxtDiagSourceInfo.Text = $"当前 CPU：{cpu}；GPU：{gpu}";
+    }
+
+    private static void UpdateTempDiagButton(Button btn, TextBlock value, bool ok, string source, string reason)
+    {
+        if (btn != null) btn.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
+        if (value != null)
+        {
+            if (ok) value.ToolTip = string.IsNullOrEmpty(source) ? null : "温度来源：" + source;
+            else value.ToolTip = "读不到温度" + (string.IsNullOrEmpty(reason) ? "" : "：" + reason);
+        }
+    }
+
+    private void CpuTempSource_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string tag) return;
+        _cfg.CpuTempSource = tag;
+        _save();
+        SyncDiagnosticsUi();
+        try { _svc.Kick(); } catch { }
+        if (TxtDiagStatus != null) TxtDiagStatus.Text = "已切换 CPU 温度来源，正在重新读取…";
+    }
+
+    private void GpuTempSource_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string tag) return;
+        _cfg.GpuTempSource = tag;
+        _save();
+        SyncDiagnosticsUi();
+        try { _svc.Kick(); } catch { }
+        if (TxtDiagStatus != null) TxtDiagStatus.Text = "已切换显卡温度来源，正在重新读取…";
+    }
+
+    private void BtnDiagReport_Click(object sender, RoutedEventArgs e)
+    {
+        if (BtnDiagReport == null) return;
+        BtnDiagReport.IsEnabled = false;
+        BtnDiagReport.Content = "正在生成…";
+        try
+        {
+            string path = SensorDiagnostics.Generate(_svc, _cfg, out string err);
+            if (string.IsNullOrEmpty(path))
+            {
+                if (TxtDiagStatus != null) TxtDiagStatus.Text = "生成失败：" + err;
+                TxtStatus.Text = "诊断报告生成失败：" + ErrorText.Friendly(err);
+                TxtStatus.ToolTip = err;
+                return;
+            }
+            _lastDiagReportPath = path;
+            bool copied = false;
+            for (int i = 0; i < 3 && !copied; i++)
+            {
+                try
+                {
+                    Clipboard.SetDataObject(path, true);
+                    copied = true;
+                }
+                catch
+                {
+                    try { System.Threading.Thread.Sleep(45); } catch { }
+                }
+            }
+            if (BtnDiagFolder != null) BtnDiagFolder.Visibility = Visibility.Visible;
+            string file = Path.GetFileName(path);
+            if (TxtDiagStatus != null)
+                TxtDiagStatus.Text = $"已生成：{file}" + (copied ? "（路径已复制）" : "（在桌面）");
+            TxtStatus.Text = $"诊断报告已生成到桌面：{file}" + (copied ? "，路径已复制" : "");
+            TxtStatus.ToolTip = path;
+        }
+        catch (Exception ex)
+        {
+            if (TxtDiagStatus != null) TxtDiagStatus.Text = "生成失败：" + ex.Message;
+            TxtStatus.Text = "诊断报告生成失败：" + ErrorText.Friendly(ex.Message);
+            TxtStatus.ToolTip = ex.ToString();
+        }
+        finally
+        {
+            BtnDiagReport.Content = "生成诊断报告";
+            BtnDiagReport.IsEnabled = true;
+        }
+    }
+
+    private void BtnDiagFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_lastDiagReportPath) || !File.Exists(_lastDiagReportPath)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{_lastDiagReportPath}\"")
+            {
+                UseShellExecute = true
+            });
+        }
+        catch { }
     }
 
     private void TaskbarItem_Click(object sender, RoutedEventArgs e)

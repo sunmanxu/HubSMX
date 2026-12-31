@@ -139,6 +139,10 @@ public sealed class AppConfig
     public string UltimatePowerPlanGuid { get; set; } = "";
 
     public Dictionary<string, ChannelConfig> Channels { get; set; } = new();
+    /// <summary>CPU 温度来源：auto=硬件优先（LHM/EC）再回退 ACPI，lhm=仅硬件/EC，acpi=仅 ACPI 温区。</summary>
+    public string CpuTempSource { get; set; } = "auto";
+    /// <summary>显卡温度来源：auto=自动（独显优先，失败回退其它显卡/驱动），dgpu=仅独显，igpu=仅核显。</summary>
+    public string GpuTempSource { get; set; } = "auto";
 }
 
 /// <summary>任务栏展示条可开关的数值项；顺序即设置页显示顺序（原有项在前，绿框新增项在后）。</summary>
