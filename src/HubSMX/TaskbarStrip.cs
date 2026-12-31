@@ -21,9 +21,9 @@ namespace HubSMX;
 public sealed class TaskbarStrip : Form
 {
     /// <summary>完整模式（带总功率走势缩略图）的固定宽度（DIP）。</summary>
-    public const double DesiredFullWidth = 498;
+    public const double DesiredFullWidth = 508;
     /// <summary>紧凑模式隐藏走势缩略图，只保留数值列，左右按内容紧凑收拢。</summary>
-    public const double CompactWidth = 410;
+    public const double CompactWidth = 420;
 
     private const uint WS_EX_TOOLWINDOW = 0x00000080;
     private const uint WS_EX_LAYERED = 0x00080000;
@@ -710,6 +710,7 @@ public sealed class TaskbarStrip : Form
         using (var g = Graphics.FromImage(bmp))
         using (var fLabel = MakeFont("Segoe UI", 10.4f, FontStyle.Bold))
         using (var fVal = MakeFont("Segoe UI", 12f, FontStyle.Bold))
+        using (var fUnit = MakeFont("Segoe UI", 8.5f, FontStyle.Bold))
         using (var fDiskLabel = MakeFont("Microsoft YaHei UI", 11f, FontStyle.Bold))
         {
             float sampleTempW = Measure(g, "100℃", fVal);
@@ -721,8 +722,8 @@ public sealed class TaskbarStrip : Form
             float colonW = Measure(g, ":", fLabel);
             float diskLabelW = Math.Max(Measure(g, "读", fDiskLabel), Measure(g, "写", fDiskLabel));
             float arrowW = Math.Max(Measure(g, "↑", fLabel), Measure(g, "↓", fLabel));
-            float heartLabelW = Measure(g, "心", fDiskLabel);
-            float sampleHrW = Measure(g, "188", fVal);
+            float heartLabelW = Measure(g, "♥ 心率", fLabel);
+            float sampleHrW = Math.Max(heartLabelW, Measure(g, "188", fVal) + 2 + Measure(g, "BPM", fUnit));
 
             float x = 6f;
             bool first = true;
@@ -751,7 +752,7 @@ public sealed class TaskbarStrip : Form
             if (hrOn)
             {
                 if (!first) x += 8;
-                x += heartLabelW + 3 + sampleHrW;
+                x += sampleHrW;
                 first = false;
             }
             content = Math.Ceiling(x + 6);
@@ -826,6 +827,7 @@ public sealed class TaskbarStrip : Form
 
         using var fLabel = MakeFont("Segoe UI", 10.4f * s, FontStyle.Bold);
         using var fVal = MakeFont("Segoe UI", 12f * s, FontStyle.Bold);
+        using var fUnit = MakeFont("Segoe UI", 8.5f * s, FontStyle.Bold);
         using var fDiskLabel = MakeFont("Microsoft YaHei UI", 11f * s, FontStyle.Bold);
         using var fTag = MakeFont("Microsoft YaHei UI", 9.4f * s, FontStyle.Bold);
 
@@ -869,8 +871,8 @@ public sealed class TaskbarStrip : Form
         float colonW = Measure(g, ":", fLabel);
         float diskLabelW = Math.Max(Measure(g, "读", fDiskLabel), Measure(g, "写", fDiskLabel));
         float arrowW = Math.Max(Measure(g, "↑", fLabel), Measure(g, "↓", fLabel));
-        float heartLabelW = Measure(g, "心", fDiskLabel);
-        float sampleHrW = Measure(g, "188", fVal);
+        float heartLabelW = Measure(g, "♥ 心率", fLabel);
+        float sampleHrW = Math.Max(heartLabelW, Measure(g, "188", fVal) + 2 * s + Measure(g, "BPM", fUnit));
 
         float x = 6 * s;
         bool first = true;
@@ -966,7 +968,7 @@ public sealed class TaskbarStrip : Form
         {
             StartGroup();
             hrX = x;
-            prevEnd = x + heartLabelW + 3 * s + sampleHrW;
+            prevEnd = x + sampleHrW;
             x = prevEnd;
             first = false;
         }
@@ -1021,12 +1023,20 @@ public sealed class TaskbarStrip : Form
             DrawText(g, _memCommitText, fVal, Hex("#C4B5FD"), col3X, row2Top, rowH);
         }
 
-        // 蓝牙手环心率
+        // 蓝牙手环心率：与顶栏悬浮看板一致，上下两行显示「♥ 心率」/「74 BPM」
         if (hrOn)
         {
-            DrawText(g, "心", fDiskLabel, Hex("#FF7A93"), hrX, 0, h);
-            DrawText(g, string.IsNullOrEmpty(_heartText) ? "--" : _heartText, fVal,
-                _heartText == "--" ? Hex("#7F90A8") : Hex("#FF8FA3"), hrX + heartLabelW + 3 * s, 0, h);
+            DrawText(g, "♥", fLabel, Hex("#FF6B8B"), hrX, row1Top, rowH);
+            float heartGlyphW = Measure(g, "♥", fLabel);
+            DrawText(g, "心率", fLabel, Hex("#8795A8"), hrX + heartGlyphW + 3 * s, row1Top, rowH);
+            string hv = string.IsNullOrEmpty(_heartText) ? "--" : _heartText;
+            bool hasHr = hv != "--";
+            Color hc = hasHr ? Hex("#FF8FA3") : Hex("#7F90A8");
+            float vw = DrawText(g, hv, fVal, hc, hrX, row2Top, rowH);
+            if (hasHr)
+                DrawText(g, "BPM", fUnit, Hex("#A9B6C8"), hrX + vw + 2 * s, row2Top, rowH);
+            else
+                DrawText(g, "BPM", fUnit, Hex("#7F90A8"), hrX + vw + 2 * s, row2Top, rowH);
         }
 
         // 附加参数列（主板 / CPU座 / VRM / PCH / 内存 / SSD / 显存）

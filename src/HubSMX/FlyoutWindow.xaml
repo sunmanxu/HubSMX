@@ -403,6 +403,7 @@
                                 <Button x:Name="BtnChartMem" Style="{StaticResource ChipBtn}" Content="内存" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="mem"/>
                                 <Button x:Name="BtnChartTemp" Style="{StaticResource ChipBtn}" Content="温度" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="temp"/>
                                 <Button x:Name="BtnChartVolt" Style="{StaticResource ChipBtn}" Content="电压" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="voltage"/>
+                                <Button x:Name="BtnChartHeart" Style="{StaticResource ChipBtn}" Content="心率" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="heart"/>
                                 <Button x:Name="BtnChartNet" Style="{StaticResource ChipBtn}" Content="网络" Height="20" FontSize="9.5" Padding="8,0" Click="ChartTab_Click" Tag="net"/>
                             </StackPanel>
                             <local:HistoryChart x:Name="ChartTemp" Grid.Row="2" Height="92" Margin="0,3,0,0"/>
@@ -622,6 +623,26 @@
                                     <TextBlock Text="显卡温度来源" FontSize="11.5" VerticalAlignment="Center"/>
                                 </DockPanel>
                                 <TextBlock x:Name="TxtDiagSourceInfo" Text="" FontSize="9" Foreground="{StaticResource DimB}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 蓝牙手环心率 -->
+                        <Border Style="{StaticResource CardBorder}" Padding="12,9,12,8" Margin="0,10,0,2">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,2">
+                                    <TextBlock DockPanel.Dock="Right" Text="手环需先在 设置 → 心率广播 中开启" FontSize="9.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center"/>
+                                    <TextBlock Text="蓝牙手环" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <TextBlock x:Name="TxtBandStatus" Text="正在扫描手环心率广播…" FontSize="10" Foreground="{StaticResource SubB}" TextWrapping="Wrap" Margin="0,2,0,5"/>
+                                <DockPanel Margin="0,0,0,0">
+                                    <Button x:Name="BtnBandSave" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="保存并重连" Height="26" Padding="10,0" Click="BtnBandSave_Click"/>
+                                    <Border Background="#101823" BorderBrush="#2B3A4E" BorderThickness="1" CornerRadius="7" Height="26" Margin="0,0,6,0">
+                                        <TextBox x:Name="TxtBandFilter" Background="Transparent" BorderThickness="0" Foreground="#DCE5F2" CaretBrush="#57A9FF"
+                                                 VerticalContentAlignment="Center" Padding="8,0" FontSize="11" FontFamily="Microsoft YaHei UI, Segoe UI"
+                                                 KeyDown="TxtBandFilter_KeyDown"/>
+                                    </Border>
+                                </DockPanel>
+                                <TextBlock Text="输入手环名称或蓝牙地址尾号（如 4DB6）；留空自动识别小米手环。点“保存并重连”后生效。" FontSize="9" Foreground="{StaticResource DimB}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                             </StackPanel>
                         </Border>
 

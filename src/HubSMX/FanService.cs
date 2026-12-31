@@ -102,6 +102,7 @@ public sealed class SensorSnapshot
     public double[] GpuPowerTrend;
     public double[] CpuVoltageTrend;
     public double[] GpuVoltageTrend;
+    public double[] HeartRateTrend;
     public double[] NetUpTrend;
     public double[] NetDownTrend;
     public double[] DiskReadTrend;
@@ -987,6 +988,7 @@ public sealed class FanService : IDisposable
     private readonly List<double> _gpuPowerTrend = new();
     private readonly List<double> _cpuVoltageTrend = new();
     private readonly List<double> _gpuVoltageTrend = new();
+    private readonly List<double> _heartRateTrend = new();
     private readonly List<double> _netUpTrend = new();
     private readonly List<double> _netDownTrend = new();
     private readonly List<double> _diskReadTrend = new();
@@ -1137,7 +1139,12 @@ public sealed class FanService : IDisposable
         _computer.Open();
         Discover();
         RestoreHardwareDefaults();
-        try { _bandHeartRate.Start(); } catch { }
+        try
+        {
+            _bandHeartRate.SetDeviceFilter(cfg?.BandDeviceFilter ?? "");
+            _bandHeartRate.Start();
+        }
+        catch { }
         _running = true;
         _timer = new Timer(_ => PollSafe(), null, 200, Timeout.Infinite);
     }
@@ -1150,6 +1157,13 @@ public sealed class FanService : IDisposable
         {
             try { _timer?.Change(10, Timeout.Infinite); } catch { }
         }
+    }
+
+    /// <summary>保存手环筛选关键字后重连（留空自动识别小米手环）。</summary>
+    public void SetBandFilter(string filter)
+    {
+        try { _bandHeartRate.SetDeviceFilter(filter); } catch { }
+        Kick();
     }
 
     private volatile bool _kickPending;
@@ -2102,6 +2116,7 @@ public sealed class FanService : IDisposable
         PushTrend(_gpuPowerTrend, snap.GpuPower ?? 0, TrendMax);
         if (snap.CpuVoltage.HasValue) PushTrend(_cpuVoltageTrend, snap.CpuVoltage.Value, TrendMax);
         if (snap.GpuVoltage.HasValue) PushTrend(_gpuVoltageTrend, snap.GpuVoltage.Value, TrendMax);
+        if (snap.HeartRate.HasValue) PushTrend(_heartRateTrend, snap.HeartRate.Value, TrendMax);
         PushTrend(_netUpTrend, snap.NetUpBps ?? 0, TrendMax);
         PushTrend(_netDownTrend, snap.NetDownBps ?? 0, TrendMax);
         PushTrend(_diskReadTrend, snap.DiskReadBps ?? 0, TrendMax);
@@ -2114,6 +2129,7 @@ public sealed class FanService : IDisposable
         snap.GpuPowerTrend = _gpuPowerTrend.ToArray();
         snap.CpuVoltageTrend = _cpuVoltageTrend.ToArray();
         snap.GpuVoltageTrend = _gpuVoltageTrend.ToArray();
+        snap.HeartRateTrend = _heartRateTrend.ToArray();
         snap.NetUpTrend = _netUpTrend.ToArray();
         snap.NetDownTrend = _netDownTrend.ToArray();
         snap.DiskReadTrend = _diskReadTrend.ToArray();

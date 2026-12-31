@@ -242,6 +242,8 @@ public partial class FlyoutWindow : Window
         _chartButtons["disk"] = BtnChartDisk;
         _chartButtons["mem"] = BtnChartMem;
         _chartButtons["temp"] = BtnChartTemp;
+        _chartButtons["voltage"] = BtnChartVolt;
+        _chartButtons["heart"] = BtnChartHeart;
         _chartButtons["net"] = BtnChartNet;
         _chartRangeButtons[10] = BtnRange10;
         _chartRangeButtons[30] = BtnRange30;
@@ -1180,6 +1182,7 @@ public partial class FlyoutWindow : Window
             s.GpuPower.HasValue ? $"{s.GpuPower.Value:0} W" : null,
             s.GpuClockMhz.HasValue ? $"{s.GpuClockMhz.Value / 1000.0:0.##} GHz" : null);
         UpdateDiagSourceInfo(s);
+        UpdateBandStatusUi(s);
 
         // 主面板上的副传感器行已移到设置页“附加参数”区域，可按开关添加到任务栏
         if (PageSettings.Visibility == Visibility.Visible) UpdateTaskbarItemValues(s);
@@ -1334,6 +1337,8 @@ public partial class FlyoutWindow : Window
             case "temp": return "temp";
             case "power": return "power";
             case "voltage": return "voltage";
+            case "heart":
+            case "hr": return "heart";
             case "net": return "net";
             case "disk": return "disk";
             case "mem": return "mem";
@@ -1426,6 +1431,21 @@ public partial class FlyoutWindow : Window
                 ChartTemp.ValueFormatter = v => $"{v:0.000}V";
                 ChartTemp.Set(s.CpuVoltageTrend, s.GpuVoltageTrend);
                 SetChartLegend(true, "CPU 电压", UiPalette.Accent, true, "GPU 电压", UiPalette.Ok);
+                break;
+            case "heart":
+                ChartTemp.AutoScale = false;
+                ChartTemp.AutoStep = 0;
+                ChartTemp.MinY = 40;
+                ChartTemp.MaxY = 200;
+                ChartTemp.TempTicks = false;
+                ChartTemp.ShowB = false;
+                ChartTemp.ShowC = false;
+                ChartTemp.Unit = "BPM";
+                ChartTemp.ColorA = UiPalette.Frozen("#FF6B8B");
+                ChartTemp.TickFormatter = v => $"{v:0}";
+                ChartTemp.ValueFormatter = v => $"{v:0} BPM";
+                ChartTemp.Set(s.HeartRateTrend, null);
+                SetChartLegend(true, "心率", UiPalette.Frozen("#FF6B8B"), false, "", UiPalette.Ok);
                 break;
             case "net":
                 ChartTemp.AutoScale = true;
@@ -2793,6 +2813,7 @@ private static string FanTabLabel(ChannelView v)
         _taskbarItemValueTexts.Clear();
         foreach (var def in TaskbarItems.All)
             AddTaskbarItemRow(TaskbarItemPanel, def);
+        if (TxtBandFilter != null) TxtBandFilter.Text = _cfg.BandDeviceFilter ?? "";
         SyncSettingsUi();
     }
 
@@ -3213,6 +3234,45 @@ private static string FanTabLabel(ChannelView v)
         SetChipActive(SetGpuTempDgpu, gpu == "dgpu");
         SetChipActive(SetGpuTempIgpu, gpu == "igpu");
         UpdateDiagSourceInfo(_svc?.Latest);
+        UpdateBandStatusUi(_svc?.Latest);
+    }
+
+    private void UpdateBandStatusUi(SensorSnapshot s)
+    {
+        if (TxtBandStatus == null) return;
+        if (s != null && s.HeartRate.HasValue)
+        {
+            TxtBandStatus.Text = $"已连接：{s.HeartRateDevice} · {s.HeartRate.Value} BPM";
+        }
+        else if (!string.IsNullOrEmpty(s?.HeartRateStatus))
+        {
+            TxtBandStatus.Text = s.HeartRateStatus;
+        }
+        else
+        {
+            TxtBandStatus.Text = "正在扫描手环心率广播…";
+        }
+    }
+
+    private void BtnBandSave_Click(object sender, RoutedEventArgs e)
+    {
+        string filter = (TxtBandFilter?.Text ?? "").Trim();
+        _cfg.BandDeviceFilter = filter;
+        _save();
+        try { _svc.SetBandFilter(filter); } catch { }
+        if (TxtDiagStatus != null) TxtDiagStatus.Text = "已保存手环设置，正在重新扫描…";
+        if (TxtBandStatus != null) TxtBandStatus.Text = string.IsNullOrEmpty(filter)
+            ? "已保存，正在扫描小米手环心率广播…"
+            : $"已保存，正在扫描手环：{filter}";
+    }
+
+    private void TxtBandFilter_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            BtnBandSave_Click(sender, e);
+            e.Handled = true;
+        }
     }
 
     private void UpdateDiagSourceInfo(SensorSnapshot s)

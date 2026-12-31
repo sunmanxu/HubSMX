@@ -29,6 +29,7 @@ public sealed class BleHeartRateService : IDisposable
     private long _lastAttemptTicks;
     private volatile string _deviceName = "";
     private volatile string _status = "正在扫描手环心率广播…";
+    private volatile string _filter = "";
 
     public int? Bpm
     {
@@ -41,6 +42,30 @@ public sealed class BleHeartRateService : IDisposable
 
     public string DeviceName => _deviceName;
     public string Status => _status;
+
+    /// <summary>设置手环名称或地址尾号筛选关键字；留空自动识别。保存后断开当前连接并重新扫描。</summary>
+    public void SetDeviceFilter(string filter)
+    {
+        filter = (filter ?? "").Trim();
+        BluetoothLEDevice toDispose = null;
+        lock (_lock)
+        {
+            _filter = filter;
+            if (_device != null)
+            {
+                toDispose = _device;
+                try { _device.ConnectionStatusChanged -= OnConnectionStatusChanged; } catch { }
+                _device = null;
+                _hrChar = null;
+                _deviceName = "";
+                Volatile.Write(ref _bpm, -1);
+            }
+            _lastAttemptAddress = 0;
+            _lastAttemptTicks = 0;
+            _status = string.IsNullOrEmpty(filter) ? "正在扫描手环心率广播…" : $"正在扫描手环：{filter}";
+        }
+        try { toDispose?.Dispose(); } catch { }
+    }
 
     public void Start()
     {
@@ -116,8 +141,16 @@ public sealed class BleHeartRateService : IDisposable
                 if (uuid == HeartRateServiceUuid) { hasHrs = true; break; }
             }
             if (!IsTargetName(name) && !hasHrs) return;
-
+            string filter = _filter;
             ulong addr = args.BluetoothAddress;
+            if (!string.IsNullOrEmpty(filter))
+            {
+                string addrHex = addr.ToString("X12");
+                bool nameMatch = !string.IsNullOrEmpty(name) && name.Contains(filter, StringComparison.OrdinalIgnoreCase);
+                bool addrMatch = addrHex.Contains(filter, StringComparison.OrdinalIgnoreCase);
+                if (!nameMatch && !addrMatch) return;
+            }
+
             lock (_lock)
             {
                 if (_disposed || _connecting || _device != null) return;
