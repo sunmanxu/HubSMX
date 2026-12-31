@@ -403,8 +403,8 @@
                                 <Button x:Name="BtnChartMem" Style="{StaticResource ChipBtn}" Content="内存" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="mem"/>
                                 <Button x:Name="BtnChartTemp" Style="{StaticResource ChipBtn}" Content="温度" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="temp"/>
                                 <Button x:Name="BtnChartVolt" Style="{StaticResource ChipBtn}" Content="电压" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="voltage"/>
-                                <Button x:Name="BtnChartHeart" Style="{StaticResource ChipBtn}" Content="心率" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="heart"/>
-                                <Button x:Name="BtnChartNet" Style="{StaticResource ChipBtn}" Content="网络" Height="20" FontSize="9.5" Padding="8,0" Click="ChartTab_Click" Tag="net"/>
+                                <Button x:Name="BtnChartNet" Style="{StaticResource ChipBtn}" Content="网络" Height="20" FontSize="9.5" Padding="8,0" Margin="0,0,4,0" Click="ChartTab_Click" Tag="net"/>
+                                <Button x:Name="BtnChartHeart" Style="{StaticResource ChipBtn}" Content="心率" Height="20" FontSize="9.5" Padding="8,0" Click="ChartTab_Click" Tag="heart"/>
                             </StackPanel>
                             <local:HistoryChart x:Name="ChartTemp" Grid.Row="2" Height="92" Margin="0,3,0,0"/>
                             <StackPanel x:Name="ChartRankPanel" Grid.Row="3" Margin="0,6,0,1">
