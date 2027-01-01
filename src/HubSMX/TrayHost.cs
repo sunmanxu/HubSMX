@@ -22,6 +22,15 @@ internal static class TrayMenuColors
 
 internal sealed class TrayMenu : ContextMenuStrip
 {
+    private static readonly IntPtr HwndTopmost = new(-1);
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint SwpShowWindow = 0x0040;
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
+
     public TrayMenu()
     {
         BackColor = TrayMenuColors.Bg;
@@ -44,6 +53,26 @@ internal sealed class TrayMenu : ContextMenuStrip
     {
         base.OnOpened(e);
         ApplyRoundedRegion();
+        KeepAboveTaskbar();
+    }
+
+    /// <summary>托盘菜单位于任务栏上方并强制置顶，避免被 Win11 置顶任务栏压住。</summary>
+    private void KeepAboveTaskbar()
+    {
+        try
+        {
+            var wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+            int x = Left, y = Top;
+            if (y + Height > wa.Bottom) y = wa.Bottom - Height;
+            if (y < wa.Top) y = wa.Top;
+            if (x < wa.Left) x = wa.Left;
+            if (x + Width > wa.Right) x = wa.Right - Width;
+            if (x != Left || y != Top) Location = new Point(x, y);
+            SetWindowPos(Handle, HwndTopmost, 0, 0, 0, 0,
+                SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
+            ApplyRoundedRegion();
+        }
+        catch { }
     }
 
     protected override void OnResize(EventArgs e)

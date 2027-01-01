@@ -52,7 +52,8 @@ CPU / GPU 双卡片、屏幕亮度、多指标趋势图、内嵌式风扇曲线�
 - CPU / GPU 温度、热点、负载、功耗、核心频率与显卡频率、CPU 电压。
 - 内存占用（GB / %）、显存占用、网络上下行、磁盘读写速率。
 - 主板、CPU 座、VRM、PCH、内存、SSD 温度。
-- 主面板「近 10 分钟走势」可切换温度 / 功率 / 网络 / 磁盘 / 内存五种指标，双曲线自动刻度。
+- 主面板「近 1 小时走势」可切换 功率 / 磁盘 / 内存 / 温度 / 电压 / 网络 / 心率 七种指标，曲线从左向右铺满，点击曲线可查看该时刻的 CPU / GPU 负载或对应指标 Top 5；保留约 65 分钟历史数据。
+- 支持小米手环 9 Pro 等蓝牙心率广播（BLE Heart Rate Service `0x180D`），任务栏信息条和顶部悬浮看板统一显示心率，可在设置页填写设备过滤码并重连。
 
 ### 风扇控制
 
@@ -73,7 +74,7 @@ CPU / GPU 双卡片、屏幕亮度、多指标趋势图、内嵌式风扇曲线�
 
 - 使用 `SetParent` 将自绘信息条挂入任务栏成为子窗口，由任务栏自身合成，不会被前台窗口盖住。
 - 固定宽度、两行排版：CPU / GPU 状态、内存 / 显存、磁盘读写、网络上下行、C+G 功率曲线；空间不足时自动切换紧凑模式或隐藏。
-- 可在设置页逐项开关显示内容；鼠标悬停展开主面板，点击激活。
+- 可在设置页逐项开关显示内容；鼠标悬停展开主面板，双击信息条打开主面板。
 - 前台全屏应用时自动隐藏并拒绝悬停展开，避免游戏或全屏视频被打扰。
 
 ### 屏幕亮度调节
@@ -146,8 +147,8 @@ dotnet publish src\HubSMX\HubSMX.csproj -c Release -r win-x64 --self-contained t
 
 # 生成增量更新包（旧版完整包 → 新版完整包，随 GitHub Release 一同上传）
 powershell -ExecutionPolicy Bypass -File tools\make-delta.ps1 `
-  -OldZip .\HubSMX-v1.0.2-win-x64.zip `
-  -NewZip .\HubSMX-v1.0.3-win-x64.zip
+  -OldZip .\HubSMX-v1.0.3-win-x64.zip `
+  -NewZip .\HubSMX-v1.0.4-win-x64.zip
 
 # 生成标准安装程序（Inno Setup 6，默认安装 E:\Program Files\HubSMX）
 powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
@@ -164,4 +165,4 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 
 ## 版本
 
-当前版本：`v1.0.3`
+当前版本：`v1.0.4`
