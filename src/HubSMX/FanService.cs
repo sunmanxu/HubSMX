@@ -137,6 +137,18 @@ public sealed class ProcRankEntry
     public double GpuPct;
 }
 
+public sealed class StorageHealthInfo
+{
+    public string Name;
+    public double? TempC;
+    public double? LifePct;
+    public double? UsedSpacePct;
+    public double? FreeGB;
+    public double? TotalGB;
+    public double? ReadBps;
+    public double? WriteBps;
+}
+
 /// <summary>单次进程采样记录的前五名（只保留 TOP5，按时间窗口滚动聚合）。</summary>
 public sealed class ProcRankSample
 {
@@ -1038,6 +1050,90 @@ public sealed class FanService : IDisposable
             .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
             .Take(5)
             .ToList();
+    }
+
+    /// <summary>返回最近一次采样的 TOP5（实时性能排行卡片使用）。</summary>
+    public List<ProcRankEntry> GetLatestProcessRanking(string metric)
+    {
+        lock (_rankLock)
+        {
+            if (_rankHistory.Count == 0) return new List<ProcRankEntry>();
+            var smp = _rankHistory[_rankHistory.Count - 1];
+            var list = metric switch
+            {
+                "cpu" => smp.Cpu,
+                "gpu" => smp.Gpu,
+                "mem" => smp.Mem,
+                "disk" => smp.Disk,
+                "power" => smp.Power,
+                "net" => smp.Net,
+                "load" or "temp" => smp.Load,
+                _ => null
+            };
+            if (list == null) return new List<ProcRankEntry>();
+            return list.Where(e => e != null && !string.IsNullOrEmpty(e.Name))
+                .Select(e => new ProcRankEntry
+                {
+                    Name = e.Name, Value = e.Value, Amount = e.Amount, CpuPct = e.CpuPct, GpuPct = e.GpuPct
+                }).Take(5).ToList();
+        }
+    }
+
+    public string MotherboardName => _mbHw?.Name ?? "";
+
+    public List<string> GetGpuNames()
+    {
+        var res = new List<string>();
+        foreach (var g in _gpuHws) if (!string.IsNullOrWhiteSpace(g.Name) && !res.Contains(g.Name)) res.Add(g.Name);
+        if (!string.IsNullOrWhiteSpace(_gpuHw?.Name) && !res.Contains(_gpuHw.Name)) res.Insert(0, _gpuHw.Name);
+        return res;
+    }
+
+    /// <summary>各块物理存储器的温度、寿命、容量与读写速度（磁盘健康卡片使用）。</summary>
+    public List<StorageHealthInfo> GetStorageHealth()
+    {
+        var res = new List<StorageHealthInfo>();
+        lock (_pollLock)
+        {
+            foreach (var st in _storageHws)
+            {
+                try
+                {
+                    double? temp = ReadAny(st, SensorType.Temperature, "Composite Temperature");
+                    if (!temp.HasValue)
+                    {
+                        double? maxT = null;
+                        foreach (var s in st.Sensors)
+                        {
+                            if (s.SensorType != SensorType.Temperature || !s.Value.HasValue) continue;
+                            double v = s.Value.Value;
+                            if (v <= 0 || v > 95) continue; // 排除 Warning/Critical 阈值类温度
+                            if (!maxT.HasValue || v > maxT.Value) maxT = v;
+                        }
+                        temp = maxT;
+                    }
+                    double? life = Read(st, SensorType.Level, "Life");
+                    if (!life.HasValue)
+                    {
+                        double? usedLife = Read(st, SensorType.Level, "Percentage Used");
+                        if (usedLife.HasValue) life = Math.Clamp(100 - usedLife.Value, 0, 100);
+                    }
+                    res.Add(new StorageHealthInfo
+                    {
+                        Name = st.Name,
+                        TempC = temp,
+                        LifePct = life,
+                        UsedSpacePct = Read(st, SensorType.Load, "Used Space"),
+                        FreeGB = Read(st, SensorType.Data, "Free Space"),
+                        TotalGB = Read(st, SensorType.Data, "Total Space"),
+                        ReadBps = Read(st, SensorType.Throughput, "Read Rate"),
+                        WriteBps = Read(st, SensorType.Throughput, "Write Rate")
+                    });
+                }
+                catch { }
+            }
+        }
+        return res;
     }
 
     /// <summary>返回距离指定 UTC 时刻最近一次采样的 TOP5（用于点击走势图回看当时进程）。</summary>

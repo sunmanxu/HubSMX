@@ -127,6 +127,11 @@ public sealed class AppConfig
     public bool ShowPowerCard { get; set; } = true;
     public bool ShowGpuPowerCard { get; set; } = true;
     public bool ShowBrightnessCard { get; set; } = true;
+    public bool ShowPerfRankCard { get; set; } = true;
+    public bool ShowHealthCard { get; set; } = true;
+    public bool ShowDiskHealthCard { get; set; } = true;
+    public bool ShowNetDetailCard { get; set; } = true;
+    public bool ShowHwInfoCard { get; set; } = true;
     /// <summary>主面板中被右键隐藏的卡片 Key 列表（可用顶栏眼睛按钮临时显示后右键取消隐藏）。</summary>
     public List<string> HiddenCards { get; set; } = new();
     /// <summary>外设低电量托盘提醒（≤20%）；默认关闭。</summary>

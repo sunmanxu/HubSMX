@@ -85,6 +85,14 @@ public partial class FlyoutWindow : Window
     private readonly TextBlock[] _rankNumbers = new TextBlock[5];
     private readonly TextBlock[] _rankNames = new TextBlock[5];
     private readonly TextBlock[] _rankValues = new TextBlock[5];
+    private string _perfRankMetric = "cpu";
+    private readonly Grid[] _perfRankRows = new Grid[5];
+    private readonly Border[] _perfRankBadges = new Border[5];
+    private readonly TextBlock[] _perfRankNumbers = new TextBlock[5];
+    private readonly TextBlock[] _perfRankNames = new TextBlock[5];
+    private readonly TextBlock[] _perfRankValues = new TextBlock[5];
+    private readonly List<(Border Root, TextBlock Name, TextBlock Temp, TextBlock Info)> _diskHealthRows = new();
+    private string _lastHwClipboardText = "";
     private bool _isInside;
     private DateTime _lastInside = DateTime.MinValue;
     private DateTime _lastTrayHover = DateTime.MinValue;
@@ -256,6 +264,7 @@ public partial class FlyoutWindow : Window
         _chartMode = NormalizeChartMode(_cfg.ChartMode);
         ChartTemp.PointClicked += OnChartPointClicked;
         InitChartRankingUi();
+        InitPerfRankingUi();
         ApplyChartRangeUi();
         UpdateChartTabs();
         InitSettingsUi();
@@ -1192,6 +1201,7 @@ public partial class FlyoutWindow : Window
         if (PageSettings.Visibility == Visibility.Visible) UpdateTaskbarItemValues(s);
 
         UpdateChart(s);
+        UpdateDetailCards(s);
 
         var channels = s.Channels ?? new List<ChannelView>();
         bool hasAnyControl = channels.Any(c => c.CanControl);
@@ -1578,6 +1588,333 @@ public partial class FlyoutWindow : Window
             _rankValues[i] = value;
             ChartRankList.Children.Add(row);
         }
+    }
+
+    private void InitPerfRankingUi()
+    {
+        PerfRankList.Children.Clear();
+        for (int i = 0; i < 5; i++)
+        {
+            var row = new Grid
+            {
+                Height = 17,
+                Margin = new Thickness(0, 0, 0, 1),
+                Background = Brushes.Transparent,
+                Visibility = Visibility.Collapsed
+            };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(21) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var badge = new Border
+            {
+                Width = 16, Height = 14, CornerRadius = new CornerRadius(3),
+                HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
+                Background = UiPalette.Frozen("#1B2736")
+            };
+            var num = new TextBlock
+            {
+                FontSize = 8.5, FontWeight = FontWeights.SemiBold, Foreground = UiPalette.Dim,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                Text = (i + 1).ToString()
+            };
+            badge.Child = num;
+            Grid.SetColumn(badge, 0);
+            row.Children.Add(badge);
+            var name = new TextBlock
+            {
+                FontSize = 9.5, Foreground = UiPalette.Sub, VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 8, 0)
+            };
+            Grid.SetColumn(name, 1);
+            row.Children.Add(name);
+            var value = new TextBlock
+            {
+                FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = UiPalette.Sub,
+                VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right
+            };
+            Grid.SetColumn(value, 2);
+            row.Children.Add(value);
+            _perfRankRows[i] = row;
+            _perfRankBadges[i] = badge;
+            _perfRankNumbers[i] = num;
+            _perfRankNames[i] = name;
+            _perfRankValues[i] = value;
+            PerfRankList.Children.Add(row);
+        }
+    }
+
+    private void PerfRankTab_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string metric) return;
+        _perfRankMetric = metric;
+        UpdatePerfRankingCard();
+    }
+
+    private void UpdatePerfRankTabs()
+    {
+        if (BtnPerfCpu == null) return;
+        SetChipActive(BtnPerfCpu, _perfRankMetric == "cpu");
+        SetChipActive(BtnPerfGpu, _perfRankMetric == "gpu");
+        SetChipActive(BtnPerfMem, _perfRankMetric == "mem");
+        SetChipActive(BtnPerfDisk, _perfRankMetric == "disk");
+        SetChipActive(BtnPerfNet, _perfRankMetric == "net");
+        SetChipActive(BtnPerfPower, _perfRankMetric == "power");
+    }
+
+    private void UpdatePerfRankingCard()
+    {
+        try
+        {
+            UpdatePerfRankTabs();
+            var list = _svc?.GetLatestProcessRanking(_perfRankMetric) ?? new List<ProcRankEntry>();
+            TxtPerfRankHint.Text = "实时采样 Top5";
+            TxtPerfRankEmpty.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (list.Count == 0)
+            {
+                TxtPerfRankEmpty.Text = _perfRankMetric switch
+                {
+                    "power" => "未读到 CPU / GPU 功耗，暂无估算排行",
+                    "net" => "正在采样 TCP 流量（UDP/QUIC 暂不计入）…",
+                    "disk" => "当前无明显磁盘读写进程",
+                    _ => "正在采样进程数据…"
+                };
+            }
+            Brush valueBrush = _perfRankMetric switch
+            {
+                "power" => UiPalette.Power,
+                "disk" => UiPalette.Purple,
+                "mem" => UiPalette.Ok,
+                "net" => UiPalette.Warn,
+                "gpu" => UiPalette.Ok,
+                _ => UiPalette.Accent
+            };
+            for (int i = 0; i < 5; i++)
+            {
+                var row = _perfRankRows[i];
+                if (row == null) continue;
+                if (i >= list.Count)
+                {
+                    row.Visibility = Visibility.Collapsed;
+                    row.ToolTip = null;
+                    continue;
+                }
+                var entry = list[i];
+                row.Visibility = Visibility.Visible;
+                _perfRankNumbers[i].Text = (i + 1).ToString();
+                _perfRankBadges[i].Background = UiPalette.Frozen(i == 0 ? "#3B3016" : i == 1 ? "#28323F" : i == 2 ? "#35271A" : "#1B2736");
+                _perfRankNumbers[i].Foreground = UiPalette.Frozen(i == 0 ? "#FFD166" : i == 1 ? "#C9D4E3" : i == 2 ? "#DDA36A" : "#8795A8");
+                _perfRankNames[i].Text = entry.Name ?? "";
+                _perfRankValues[i].Text = $"{entry.Value:0.0}%";
+                _perfRankValues[i].Foreground = valueBrush;
+                row.ToolTip = _perfRankMetric switch
+                {
+                    "cpu" => $"{entry.Name}\n实时 CPU 占用 {entry.Value:0.0}%",
+                    "gpu" => $"{entry.Name}\n实时 GPU 占用 {entry.Value:0.0}%",
+                    "mem" => $"{entry.Name}\n物理内存 {entry.Value:0.0}% · 约 {entry.Amount:0.0} GB",
+                    "disk" => $"{entry.Name}\n磁盘吞吐 {RateFormat.Compact(entry.Amount)} · 占磁盘总吞吐 {entry.Value:0.0}%",
+                    "net" => $"{entry.Name}\n上下行合计 {RateFormat.Compact(entry.Amount)} · 占已统计 TCP 流量 {entry.Value:0.0}%",
+                    "power" => $"{entry.Name}\n估算功耗 {entry.Amount:0.0} W · 占 CPU+GPU 总功耗 {entry.Value:0.0}%",
+                    _ => entry.Name
+                };
+            }
+        }
+        catch { }
+    }
+
+    private static string FmtTemp(double? v) => v.HasValue ? $"{v.Value:0}℃" : "--℃";
+    private static string FmtPct(double? v) => v.HasValue ? $"{Math.Clamp(v.Value, 0, 100):0}%" : "--%";
+    private static string FmtWatt(double? v) => v.HasValue ? $"{v.Value:0}W" : "--W";
+    private static bool Ge(double? v, double limit) => v.HasValue && v.Value >= limit;
+
+    private void UpdateDetailCards(SensorSnapshot s)
+    {
+        if (s == null) return;
+        try { UpdateHealthCard(s); } catch { }
+        try { UpdatePerfRankingCard(); } catch { }
+        try { UpdateDiskHealthCard(); } catch { }
+        try { UpdateNetDetailCard(s); } catch { }
+        try { UpdateHardwareInfoCard(); } catch { }
+    }
+
+    private void UpdateHealthCard(SensorSnapshot s)
+    {
+        TxtHealthSummary.Text =
+            $"CPU {FmtTemp(s.CpuTemp)} {FmtPct(s.CpuLoad)} {FmtWatt(s.CpuPower)}   GPU {FmtTemp(s.GpuTemp)} {FmtPct(s.GpuLoad)} {FmtWatt(s.GpuPower)}\n" +
+            $"内存 {FmtPct(s.MemUsedPct)} · 显存 {FmtPct(s.GpuVramPct)} · SSD {FmtTemp(s.DiskMaxTemp)}" +
+            (s.VrmTemp.HasValue ? $" · VRM {FmtTemp(s.VrmTemp)}" : "");
+
+        var critical = new List<string>();
+        var warn = new List<string>();
+        if (Ge(s.CpuTemp, 90)) critical.Add("CPU 温度过高");
+        else if (Ge(s.CpuTemp, 82)) warn.Add("CPU 温度偏高");
+        if (Ge(s.GpuTemp, 88)) critical.Add("GPU 温度过高");
+        else if (Ge(s.GpuTemp, 80)) warn.Add("GPU 温度偏高");
+        if (Ge(s.VrmTemp, 100)) critical.Add("供电温度过高");
+        else if (Ge(s.VrmTemp, 88)) warn.Add("供电温度偏高");
+        if (Ge(s.DiskMaxTemp, 70)) critical.Add("SSD 温度过高");
+        else if (Ge(s.DiskMaxTemp, 60)) warn.Add("SSD 温度偏高");
+        if (Ge(s.CpuLoad, 90)) critical.Add("CPU 满载");
+        else if (Ge(s.CpuLoad, 70)) warn.Add("CPU 负载偏高");
+        if (Ge(s.GpuLoad, 90)) critical.Add("GPU 满载");
+        else if (Ge(s.GpuLoad, 70)) warn.Add("GPU 负载偏高");
+        if (Ge(s.MemUsedPct, 92)) critical.Add("内存即将用尽");
+        else if (Ge(s.MemUsedPct, 80)) warn.Add("内存占用偏高");
+
+        string badge, bg, fg, hint;
+        if (critical.Count > 0)
+        {
+            badge = "需要关注"; bg = "#3A2020"; fg = "#FF7B7B";
+            hint = "需关注：" + string.Join("、", critical.Count > 0 ? critical : warn);
+        }
+        else if (warn.Count > 0)
+        {
+            badge = "负载偏高"; bg = "#3B3016"; fg = "#FFD166";
+            hint = "偏高：" + string.Join("、", warn);
+        }
+        else
+        {
+            badge = "运行平稳"; bg = "#143524"; fg = "#3DDC97";
+            hint = "各项指标正常，未发现明显瓶颈";
+        }
+        if (Ge(s.CpuLoad, 70) && !Ge(s.GpuLoad, 70))
+            hint += " · 更可能受 CPU 限制";
+        else if (Ge(s.GpuLoad, 70) && !Ge(s.CpuLoad, 70))
+            hint += " · 更可能受显卡限制";
+        else if (Ge(s.CpuLoad, 70) && Ge(s.GpuLoad, 70))
+            hint += " · CPU 与 GPU 均高负载";
+
+        TxtHealthBadge.Text = badge;
+        TxtHealthBadge.Foreground = UiPalette.Frozen(fg);
+        HealthBadge.Background = UiPalette.Frozen(bg);
+        TxtHealthHint.Text = hint;
+    }
+
+    private void EnsureDiskHealthRows(int count)
+    {
+        if (_diskHealthRows.Count == count) return;
+        DiskHealthList.Children.Clear();
+        _diskHealthRows.Clear();
+        for (int i = 0; i < count; i++)
+        {
+            var root = new Border
+            {
+                Background = UiPalette.Frozen("#101823"),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(8, 4, 8, 4),
+                Margin = new Thickness(0, 0, 0, 4)
+            };
+            var sp = new StackPanel();
+            var top = new DockPanel();
+            var temp = new TextBlock
+            {
+                FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = UiPalette.Ok,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(temp, Dock.Right);
+            top.Children.Add(temp);
+            var name = new TextBlock
+            {
+                FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = UiPalette.Sub,
+                VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            top.Children.Add(name);
+            var info = new TextBlock
+            {
+                FontSize = 9, Foreground = UiPalette.Dim, Margin = new Thickness(0, 1, 0, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            sp.Children.Add(top);
+            sp.Children.Add(info);
+            root.Child = sp;
+            DiskHealthList.Children.Add(root);
+            _diskHealthRows.Add((root, name, temp, info));
+        }
+    }
+
+    private void UpdateDiskHealthCard()
+    {
+        var disks = _svc?.GetStorageHealth() ?? new List<StorageHealthInfo>();
+        EnsureDiskHealthRows(disks.Count);
+        TxtDiskHealthEmpty.Visibility = disks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        double? maxTemp = null;
+        for (int i = 0; i < disks.Count; i++)
+        {
+            var d = disks[i];
+            var row = _diskHealthRows[i];
+            row.Root.Visibility = Visibility.Visible;
+            row.Name.Text = string.IsNullOrWhiteSpace(d.Name) ? "存储设备" : d.Name;
+            row.Temp.Text = FmtTemp(d.TempC);
+            row.Temp.Foreground = UiPalette.TempBrush(d.TempC);
+            if (d.TempC.HasValue && (!maxTemp.HasValue || d.TempC.Value > maxTemp.Value)) maxTemp = d.TempC;
+
+            var parts = new List<string>();
+            if (d.LifePct.HasValue) parts.Add($"寿命 {d.LifePct.Value:0}%");
+            if (d.UsedSpacePct.HasValue) parts.Add($"已用 {d.UsedSpacePct.Value:0}%");
+            if (d.FreeGB.HasValue && d.TotalGB.HasValue && d.TotalGB.Value > 0)
+                parts.Add($"{d.FreeGB.Value:0.#}/{d.TotalGB.Value:0.#}G 可用");
+            parts.Add($"读 {RateFormat.Compact(d.ReadBps ?? 0)} 写 {RateFormat.Compact(d.WriteBps ?? 0)}");
+            row.Info.Text = string.Join(" · ", parts);
+            row.Root.ToolTip = $"{row.Name.Text}\n温度 {row.Temp.Text} · " + string.Join(" · ", parts);
+        }
+        TxtDiskHealthSummary.Text = disks.Count > 0
+            ? $"{disks.Count} 块盘" + (maxTemp.HasValue ? $" · 最高 {maxTemp.Value:0}℃" : "")
+            : "";
+    }
+
+    private void UpdateNetDetailCard(SensorSnapshot s)
+    {
+        var n = NetworkDetailService.Get();
+        TxtNetRate.Text = $"↑ {RateFormat.Compact(s.NetUpBps ?? 0)}  ↓ {RateFormat.Compact(s.NetDownBps ?? 0)}";
+        string type = string.IsNullOrWhiteSpace(n.ConnectionType) ? "网络" : n.ConnectionType;
+        TxtNetType.Text = type;
+        string adapter = string.IsNullOrWhiteSpace(n.AdapterDescription) ? n.AdapterName : n.AdapterDescription;
+        string line1 = adapter;
+        if (!string.IsNullOrWhiteSpace(n.LinkSpeed)) line1 += $" · 协商 {n.LinkSpeed}";
+        if (!string.IsNullOrWhiteSpace(n.Ssid)) line1 += $" · SSID {n.Ssid}";
+        if (!string.IsNullOrWhiteSpace(n.Signal)) line1 += $" · 信号 {n.Signal}";
+        TxtNetAdapter.Text = string.IsNullOrWhiteSpace(line1) ? "未检测到活动网络适配器" : line1;
+        TxtNetAddress.Text = $"IPv4 {n.IPv4} · 网关 {n.Gateway}";
+        TxtNetTraffic.Text = $"累计上传 {n.TotalSent} · 累计下载 {n.TotalReceived}";
+        TxtNetAdapter.ToolTip = $"{n.AdapterName}\n{n.AdapterDescription}";
+    }
+
+    private void UpdateHardwareInfoCard()
+    {
+        var hw = HardwareDetailService.Get(_svc);
+        TxtHwCpu.Text = hw.Cpu;
+        TxtHwGpu.Text = hw.Gpu;
+        TxtHwBoard.Text = hw.Motherboard;
+        TxtHwBios.Text = hw.Bios;
+        TxtHwOs.Text = hw.Os;
+        TxtHwMem.Text = hw.Memory;
+        TxtHwUptime.Text = hw.Uptime;
+        TxtHwCpu.ToolTip = hw.Cpu;
+        TxtHwGpu.ToolTip = hw.Gpu;
+        TxtHwBoard.ToolTip = hw.Motherboard;
+        TxtHwBios.ToolTip = hw.Bios;
+        TxtHwOs.ToolTip = hw.Os;
+        _lastHwClipboardText =
+            $"CPU: {hw.Cpu}\n显卡: {hw.Gpu}\n主板: {hw.Motherboard}\nBIOS: {hw.Bios}\n系统: {hw.Os}\n内存: {hw.Memory}\n运行时长: {hw.Uptime}";
+    }
+
+    private void BtnCopyHwInfo_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (string.IsNullOrEmpty(_lastHwClipboardText)) UpdateHardwareInfoCard();
+            Clipboard.SetDataObject(_lastHwClipboardText, true);
+            BtnCopyHwInfo.Content = "已复制";
+            TxtStatus.Text = "硬件信息已复制到剪贴板";
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+            timer.Tick += (_, __) =>
+            {
+                timer.Stop();
+                try { BtnCopyHwInfo.Content = "复制"; } catch { }
+            };
+            timer.Start();
+        }
+        catch { }
     }
 
     private void UpdateChartRanking()
@@ -2745,6 +3082,7 @@ private static string FanTabLabel(ChannelView v)
     private void ShowPage(UIElement page)
     {
         PageSettings.Visibility = page == PageSettings ? Visibility.Visible : Visibility.Collapsed;
+        MainScroll.Visibility = page == null ? Visibility.Visible : Visibility.Collapsed;
         MainPanel.Visibility = page == null ? Visibility.Visible : Visibility.Collapsed;
         if (page == PageSettings)
         {
@@ -3199,6 +3537,11 @@ private static string FanTabLabel(ChannelView v)
         Set(PowerCard, "power", _cfg.ShowPowerCard);
         Set(GpuPowerCard, "gpu_power", _cfg.ShowGpuPowerCard);
         Set(BrightnessCard, "brightness", _cfg.ShowBrightnessCard);
+        Set(HealthCard, "health", _cfg.ShowHealthCard);
+        Set(PerfRankCard, "perf_rank", _cfg.ShowPerfRankCard);
+        Set(DiskHealthCard, "disk_health", _cfg.ShowDiskHealthCard);
+        Set(NetDetailCard, "net_detail", _cfg.ShowNetDetailCard);
+        Set(HwInfoCard, "hw_info", _cfg.ShowHwInfoCard);
     }
 
     private static void StyleCardToggle(Button b, string label, bool on)
@@ -3218,6 +3561,11 @@ private static string FanTabLabel(ChannelView v)
         StyleCardToggle(CardPower, "电源模式", _cfg.ShowPowerCard);
         StyleCardToggle(CardGpuPower, "显卡功耗", _cfg.ShowGpuPowerCard);
         StyleCardToggle(CardBrightness, "屏幕亮度", _cfg.ShowBrightnessCard);
+        StyleCardToggle(CardHealth, "系统健康", _cfg.ShowHealthCard);
+        StyleCardToggle(CardPerfRank, "性能排行", _cfg.ShowPerfRankCard);
+        StyleCardToggle(CardDiskHealth, "磁盘健康", _cfg.ShowDiskHealthCard);
+        StyleCardToggle(CardNetDetail, "网络详情", _cfg.ShowNetDetailCard);
+        StyleCardToggle(CardHwInfo, "硬件信息", _cfg.ShowHwInfoCard);
         StyleCardToggle(BtnLowBattery, "低电量提醒", _cfg.LowBatteryAlarm);
         ApplyCardVisibilityUi();
         StyleToggle(SetFullDash, _cfg.FullscreenDashboard);
@@ -3586,6 +3934,11 @@ private static string FanTabLabel(ChannelView v)
             case "power": _cfg.ShowPowerCard = !_cfg.ShowPowerCard; break;
             case "gpu_power": _cfg.ShowGpuPowerCard = !_cfg.ShowGpuPowerCard; break;
             case "brightness": _cfg.ShowBrightnessCard = !_cfg.ShowBrightnessCard; break;
+            case "health": _cfg.ShowHealthCard = !_cfg.ShowHealthCard; break;
+            case "perf_rank": _cfg.ShowPerfRankCard = !_cfg.ShowPerfRankCard; break;
+            case "disk_health": _cfg.ShowDiskHealthCard = !_cfg.ShowDiskHealthCard; break;
+            case "net_detail": _cfg.ShowNetDetailCard = !_cfg.ShowNetDetailCard; break;
+            case "hw_info": _cfg.ShowHwInfoCard = !_cfg.ShowHwInfoCard; break;
             case "low_battery":
                 _cfg.LowBatteryAlarm = !_cfg.LowBatteryAlarm;
                 _lowBatteryNotified.Clear();

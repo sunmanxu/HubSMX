@@ -180,7 +180,7 @@ public sealed class SmxApp : IDisposable
                     catch (Exception ex) { try { System.IO.File.WriteAllText(shotPath + ".pageerr", ex.ToString()); } catch { } }
                 };
                 t1.Start();
-                var t2 = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(4300) };
+                var t2 = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(7000) };
                 t2.Tick += (_, __) =>
                 {
                     t2.Stop();
@@ -189,7 +189,10 @@ public sealed class SmxApp : IDisposable
                         if (string.Equals(shotPage, "update", StringComparison.OrdinalIgnoreCase) && UpdateDialog.Current != null)
                             UpdateDialog.Current.RenderToPng(shotPath);
                         else
+                        {
+                            try { _win.RefreshFromLatest(true); _win.UpdateLayout(); } catch { }
                             _win.RenderToPng(shotPath);
+                        }
                     }
                     catch (Exception ex)
                     {

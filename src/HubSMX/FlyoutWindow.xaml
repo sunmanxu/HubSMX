@@ -268,6 +268,7 @@
 
             <!-- 内容区 -->
             <Grid Grid.Row="1">
+                <ScrollViewer x:Name="MainScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" PanningMode="VerticalOnly">
                 <Grid x:Name="MainPanel" Margin="14,2,14,12">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -283,7 +284,57 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
+
+                    <!-- 系统健康 / 瓶颈诊断 -->
+                    <Border x:Name="HealthCard" Grid.Row="1" Style="{StaticResource CardBorder}" Padding="10,6,10,6" Margin="0,8,0,0" Tag="health" PreviewMouseRightButtonUp="Card_RightClick">
+                        <StackPanel>
+                            <DockPanel>
+                                <Button x:Name="BtnHealthDiag" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="诊断报告" Height="20" FontSize="9" Padding="7,0" Click="BtnDiagReport_Click" ToolTip="生成传感器诊断报告并复制路径"/>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="系统健康" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
+                                    <Border x:Name="HealthBadge" Background="#143524" CornerRadius="4" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="TxtHealthBadge" Text="运行平稳" FontSize="9" FontWeight="SemiBold" Foreground="#3DDC97"/>
+                                    </Border>
+                                </StackPanel>
+                            </DockPanel>
+                            <TextBlock x:Name="TxtHealthSummary" Text="正在读取传感器…" FontSize="9.5" Foreground="{StaticResource SubB}" Margin="0,4,0,0" TextWrapping="Wrap" LineHeight="13"/>
+                            <TextBlock x:Name="TxtHealthHint" Text="" FontSize="9" Foreground="{StaticResource DimB}" Margin="0,2,0,0" TextWrapping="Wrap" LineHeight="12.5"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 实时性能占用排行（前五名） -->
+                    <Border x:Name="PerfRankCard" Grid.Row="2" Style="{StaticResource CardBorder}" Padding="10,6,10,5" Margin="0,8,0,0" Tag="perf_rank" PreviewMouseRightButtonUp="Card_RightClick">
+                        <StackPanel>
+                            <DockPanel>
+                                <TextBlock x:Name="TxtPerfRankHint" DockPanel.Dock="Right" Text="实时 Top5" FontSize="9" Foreground="{StaticResource DimB}" VerticalAlignment="Center"/>
+                                <TextBlock Text="性能占用排行" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <StackPanel x:Name="PerfRankTabs" Orientation="Horizontal" Margin="0,5,0,1">
+                                <Button x:Name="BtnPerfCpu" Style="{StaticResource ChipBtn}" Content="CPU" Height="20" FontSize="9.5" Padding="7,0" Margin="0,0,4,0" Click="PerfRankTab_Click" Tag="cpu"/>
+                                <Button x:Name="BtnPerfGpu" Style="{StaticResource ChipBtn}" Content="GPU" Height="20" FontSize="9.5" Padding="7,0" Margin="0,0,4,0" Click="PerfRankTab_Click" Tag="gpu"/>
+                                <Button x:Name="BtnPerfMem" Style="{StaticResource ChipBtn}" Content="内存" Height="20" FontSize="9.5" Padding="7,0" Margin="0,0,4,0" Click="PerfRankTab_Click" Tag="mem"/>
+                                <Button x:Name="BtnPerfDisk" Style="{StaticResource ChipBtn}" Content="磁盘" Height="20" FontSize="9.5" Padding="7,0" Margin="0,0,4,0" Click="PerfRankTab_Click" Tag="disk"/>
+                                <Button x:Name="BtnPerfNet" Style="{StaticResource ChipBtn}" Content="网络" Height="20" FontSize="9.5" Padding="7,0" Margin="0,0,4,0" Click="PerfRankTab_Click" Tag="net"/>
+                                <Button x:Name="BtnPerfPower" Style="{StaticResource ChipBtn}" Content="功率" Height="20" FontSize="9.5" Padding="7,0" Click="PerfRankTab_Click" Tag="power"/>
+                            </StackPanel>
+                            <StackPanel x:Name="PerfRankList" Margin="0,3,0,0"/>
+                            <TextBlock x:Name="TxtPerfRankEmpty" Text="正在采样进程数据…" FontSize="9" Foreground="{StaticResource DimB}" Margin="2,3,0,2" Visibility="Collapsed"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 磁盘与存储健康 -->
+                    <Border x:Name="DiskHealthCard" Grid.Row="3" Style="{StaticResource CardBorder}" Padding="10,6,10,6" Margin="0,8,0,0" Tag="disk_health" PreviewMouseRightButtonUp="Card_RightClick">
+                        <StackPanel>
+                            <DockPanel>
+                                <TextBlock x:Name="TxtDiskHealthSummary" DockPanel.Dock="Right" Text="" FontSize="9" Foreground="{StaticResource DimB}" VerticalAlignment="Center"/>
+                                <TextBlock Text="磁盘与存储" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <StackPanel x:Name="DiskHealthList" Margin="0,4,0,0"/>
+                            <TextBlock x:Name="TxtDiskHealthEmpty" Text="未读取到磁盘信息" FontSize="9" Foreground="{StaticResource DimB}" Margin="2,3,0,1"/>
+                        </StackPanel>
+                    </Border>
 
                     <!-- 温度主卡片 -->
                     <Grid x:Name="TempCard" Grid.Row="0" Height="112" Tag="temp" Background="Transparent" PreviewMouseRightButtonUp="Card_RightClick">
@@ -461,6 +512,24 @@
 
                     <!-- 预设已并入“风扇控制”标题行 -->
 
+                    <!-- 网络详情 -->
+                    <Border x:Name="NetDetailCard" Grid.Row="8" Style="{StaticResource CardBorder}" Padding="10,6,10,6" Margin="0,8,0,0" Tag="net_detail" PreviewMouseRightButtonUp="Card_RightClick">
+                        <StackPanel>
+                            <DockPanel>
+                                <TextBlock x:Name="TxtNetRate" DockPanel.Dock="Right" Text="↑ --  ↓ --" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource AccentB}" VerticalAlignment="Center"/>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="网络详情" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
+                                    <Border x:Name="NetTypeBadge" Background="#172536" CornerRadius="4" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="TxtNetType" Text="网络" FontSize="9" FontWeight="SemiBold" Foreground="{StaticResource AccentB}"/>
+                                    </Border>
+                                </StackPanel>
+                            </DockPanel>
+                            <TextBlock x:Name="TxtNetAdapter" Text="正在读取网络信息…" FontSize="9.5" Foreground="{StaticResource SubB}" Margin="0,4,0,0" TextWrapping="Wrap" LineHeight="13"/>
+                            <TextBlock x:Name="TxtNetAddress" Text="" FontSize="9.5" Foreground="{StaticResource SubB}" Margin="0,1,0,0" TextWrapping="Wrap" LineHeight="13"/>
+                            <TextBlock x:Name="TxtNetTraffic" Text="" FontSize="9" Foreground="{StaticResource DimB}" Margin="0,1,0,0" TextWrapping="Wrap" LineHeight="12.5"/>
+                        </StackPanel>
+                    </Border>
+
                     <!-- 电源模式 -->
                     <Grid x:Name="PowerCard" Grid.Row="9" Margin="0,6,0,0" Tag="power" Background="Transparent" PreviewMouseRightButtonUp="Card_RightClick">
                         <Grid.ColumnDefinitions>
@@ -492,8 +561,47 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- 硬件信息总览 -->
+                    <Border x:Name="HwInfoCard" Grid.Row="12" Style="{StaticResource CardBorder}" Padding="10,6,10,6" Margin="0,8,0,0" Tag="hw_info" PreviewMouseRightButtonUp="Card_RightClick">
+                        <StackPanel>
+                            <DockPanel>
+                                <Button x:Name="BtnCopyHwInfo" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="复制" Height="20" FontSize="9" Padding="7,0" Click="BtnCopyHwInfo_Click" ToolTip="复制全部硬件信息"/>
+                                <TextBlock Text="硬件信息" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource SubB}" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <Grid Margin="0,4,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="48"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="CPU" FontSize="9" Foreground="{StaticResource DimB}" VerticalAlignment="Top" Margin="0,1,0,1"/>
+                                <TextBlock x:Name="TxtHwCpu" Grid.Row="0" Grid.Column="1" Text="—" FontSize="9.5" Foreground="{StaticResource SubB}" TextWrapping="Wrap" LineHeight="13" Margin="0,0,0,1"/>
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="显卡" FontSize="9" Foreground="{StaticResource DimB}" VerticalAlignment="Top" Margin="0,1,0,1"/>
+                                <TextBlock x:Name="TxtHwGpu" Grid.Row="1" Grid.Column="1" Text="—" FontSize="9.5" Foreground="{StaticResource SubB}" TextWrapping="Wrap" LineHeight="13" Margin="0,0,0,1"/>
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="主板" FontSize="9" Foreground="{StaticResource DimB}" VerticalAlignment="Top" Margin="0,1,0,1"/>
+                                <TextBlock x:Name="TxtHwBoard" Grid.Row="2" Grid.Column="1" Text="—" FontSize="9.5" Foreground="{StaticResource SubB}" TextWrapping="Wrap" LineHeight="13" Margin="0,0,0,1"/>
+                                <TextBlock Grid.Row="3" Grid.Column="0" Text="BIOS" FontSize="9" Foreground="{StaticResource DimB}" VerticalAlignment="Top" Margin="0,1,0,1"/>
+                                <TextBlock x:Name="TxtHwBios" Grid.Row="3" Grid.Column="1" Text="—" FontSize="9.5" Foreground="{StaticResource SubB}" TextWrapping="Wrap" LineHeight="13" Margin="0,0,0,1"/>
+                                <TextBlock Grid.Row="4" Grid.Column="0" Text="系统" FontSize="9" Foreground="{StaticResource DimB}" VerticalAlignment="Top" Margin="0,1,0,1"/>
+                                <TextBlock x:Name="TxtHwOs" Grid.Row="4" Grid.Column="1" Text="—" FontSize="9.5" Foreground="{StaticResource SubB}" TextWrapping="Wrap" LineHeight="13" Margin="0,0,0,1"/>
+                                <TextBlock Grid.Row="5" Grid.Column="0" Text="内存" FontSize="9" Foreground="{StaticResource DimB}" VerticalAlignment="Top" Margin="0,1,0,1"/>
+                                <TextBlock x:Name="TxtHwMem" Grid.Row="5" Grid.Column="1" Text="—" FontSize="9.5" Foreground="{StaticResource SubB}" TextWrapping="Wrap" LineHeight="13" Margin="0,0,0,1"/>
+                                <TextBlock Grid.Row="6" Grid.Column="0" Text="运行" FontSize="9" Foreground="{StaticResource DimB}" VerticalAlignment="Top" Margin="0,1,0,1"/>
+                                <TextBlock x:Name="TxtHwUptime" Grid.Row="6" Grid.Column="1" Text="—" FontSize="9.5" Foreground="{StaticResource SubB}" TextWrapping="Wrap" LineHeight="13" Margin="0,0,0,1"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
                     <!-- 底栏 -->
-                    <DockPanel Grid.Row="12" Margin="0,8,0,0">
+                    <DockPanel Grid.Row="13" Margin="0,8,0,0">
                         <Button x:Name="BtnSettings" DockPanel.Dock="Left" Style="{StaticResource ChipBtn}" Content="设置" Height="26" Margin="0,0,10,0" Click="BtnSettings_Click"/>
                         <Button x:Name="BtnExit" DockPanel.Dock="Right" Style="{StaticResource ChipBtn}" Content="退出" Height="26" Margin="6,0,0,0" Click="BtnExit_Click"/>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -502,6 +610,7 @@
                         </StackPanel>
                     </DockPanel>
                 </Grid>
+                </ScrollViewer>
 
                 <!-- 设置页 -->
                 <Border x:Name="PageSettings" Visibility="Collapsed" Background="Transparent" CornerRadius="0" Padding="14,2,14,12">
@@ -526,6 +635,11 @@
                                     <Button x:Name="CardPower" Style="{StaticResource ChipBtn}" Content="电源模式 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="power"/>
                                     <Button x:Name="CardGpuPower" Style="{StaticResource ChipBtn}" Content="显卡功耗 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="gpu_power"/>
                                     <Button x:Name="CardBrightness" Style="{StaticResource ChipBtn}" Content="屏幕亮度 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="brightness"/>
+                                    <Button x:Name="CardHealth" Style="{StaticResource ChipBtn}" Content="系统健康 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="health"/>
+                                    <Button x:Name="CardPerfRank" Style="{StaticResource ChipBtn}" Content="性能排行 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="perf_rank"/>
+                                    <Button x:Name="CardDiskHealth" Style="{StaticResource ChipBtn}" Content="磁盘健康 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="disk_health"/>
+                                    <Button x:Name="CardNetDetail" Style="{StaticResource ChipBtn}" Content="网络详情 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="net_detail"/>
+                                    <Button x:Name="CardHwInfo" Style="{StaticResource ChipBtn}" Content="硬件信息 开" Height="26" FontSize="10.5" Padding="10,0" Margin="0,0,6,6" Click="CardToggle_Click" Tag="hw_info"/>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
