@@ -56,6 +56,10 @@ public partial class FlyoutWindow : Window
     private readonly Dictionary<int, Button> _pollButtons = new();
     private readonly Dictionary<string, Button> _taskbarItemButtons = new();
     private readonly Dictionary<string, TextBlock> _taskbarItemValueTexts = new();
+    private readonly Dictionary<string, Button> _dashboardItemButtons = new();
+    private readonly Dictionary<string, TextBlock> _dashboardItemValueTexts = new();
+    private bool _taskbarItemsExpanded;
+    private bool _dashboardItemsExpanded;
     private ChannelUi _fanUi;
     private string _selectedFanId = "";
     private bool _fanEditing;
@@ -2742,7 +2746,14 @@ private static string FanTabLabel(ChannelView v)
     {
         PageSettings.Visibility = page == PageSettings ? Visibility.Visible : Visibility.Collapsed;
         MainPanel.Visibility = page == null ? Visibility.Visible : Visibility.Collapsed;
-        if (page == PageSettings) UpdateTaskbarItemValues();
+        if (page == PageSettings)
+        {
+            // 两个看板内容列表每次进入设置页都默认收起，点击标题展开二级选项
+            _taskbarItemsExpanded = false;
+            _dashboardItemsExpanded = false;
+            ApplyBoardItemsExpanded();
+            UpdateTaskbarItemValues();
+        }
         if (IsVisible) ScheduleReposition();
     }
 
@@ -2768,7 +2779,8 @@ private static string FanTabLabel(ChannelView v)
         _pollButtons[2000] = SetPoll2;
         _pollButtons[3000] = SetPoll3;
 
-        void AddTaskbarItemRow(StackPanel parent, TaskbarItemDef def)
+        void AddBoardItemRow(StackPanel parent, TaskbarItemDef def, RoutedEventHandler click,
+            Dictionary<string, Button> buttons, Dictionary<string, TextBlock> texts)
         {
             var row = new Grid { Height = 26, Margin = new Thickness(0, 0, 0, 0) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(154) });
@@ -2787,10 +2799,10 @@ private static string FanTabLabel(ChannelView v)
                 Focusable = false,
                 Tag = def.Key
             };
-            b.Click += TaskbarItem_Click;
+            b.Click += click;
             Grid.SetColumn(b, 0);
             row.Children.Add(b);
-            _taskbarItemButtons[def.Key] = b;
+            buttons[def.Key] = b;
 
             var val = new TextBlock
             {
@@ -2804,7 +2816,7 @@ private static string FanTabLabel(ChannelView v)
             };
             Grid.SetColumn(val, 1);
             row.Children.Add(val);
-            _taskbarItemValueTexts[def.Key] = val;
+            texts[def.Key] = val;
 
             parent.Children.Add(row);
         }
@@ -2813,7 +2825,15 @@ private static string FanTabLabel(ChannelView v)
         _taskbarItemButtons.Clear();
         _taskbarItemValueTexts.Clear();
         foreach (var def in TaskbarItems.All)
-            AddTaskbarItemRow(TaskbarItemPanel, def);
+            AddBoardItemRow(TaskbarItemPanel, def, TaskbarItem_Click, _taskbarItemButtons, _taskbarItemValueTexts);
+        DashboardItemPanel.Children.Clear();
+        _dashboardItemButtons.Clear();
+        _dashboardItemValueTexts.Clear();
+        foreach (var def in DashboardItems.All)
+            AddBoardItemRow(DashboardItemPanel, def, DashboardItem_Click, _dashboardItemButtons, _dashboardItemValueTexts);
+        _taskbarItemsExpanded = false;
+        _dashboardItemsExpanded = false;
+        ApplyBoardItemsExpanded();
         if (TxtBandFilter != null) TxtBandFilter.Text = _cfg.BandDeviceFilter ?? "";
         SyncSettingsUi();
     }
@@ -3219,9 +3239,52 @@ private static string FanTabLabel(ChannelView v)
             SetChipActive(kv.Value, on);
             if (_taskbarItemValueTexts.TryGetValue(kv.Key, out var vt)) vt.Opacity = on ? 1 : 0.55;
         }
-        TxtTaskbarItemHint.Text = _cfg.ShowTaskbarStrip ? "右侧实时数值（点选开关）" : "先打开上方任务栏看板";
-        TxtTaskbarItemHint.Opacity = _cfg.ShowTaskbarStrip ? 1 : 0.6;
+        foreach (var kv in _dashboardItemButtons)
+        {
+            bool on = DashboardItems.IsOn(_cfg, kv.Key);
+            SetChipActive(kv.Value, on);
+            if (_dashboardItemValueTexts.TryGetValue(kv.Key, out var vt)) vt.Opacity = on ? 1 : 0.55;
+        }
         if (TaskbarItemPanel != null) TaskbarItemPanel.Opacity = _cfg.ShowTaskbarStrip ? 1 : 0.55;
+        if (DashboardItemPanel != null) DashboardItemPanel.Opacity = _cfg.FullscreenDashboard ? 1 : 0.55;
+        ApplyBoardItemsExpanded();
+    }
+
+    private void ApplyBoardItemsExpanded()
+    {
+        try
+        {
+            if (TaskbarItemPanel != null)
+                TaskbarItemPanel.Visibility = _taskbarItemsExpanded ? Visibility.Visible : Visibility.Collapsed;
+            if (DashboardItemPanel != null)
+                DashboardItemPanel.Visibility = _dashboardItemsExpanded ? Visibility.Visible : Visibility.Collapsed;
+            if (TxtTaskbarItemsSummary != null)
+                TxtTaskbarItemsSummary.Text = BuildBoardSummary(TaskbarItems.All, k => TaskbarItems.IsOn(_cfg, k), _taskbarItemsExpanded);
+            if (TxtDashboardItemsSummary != null)
+                TxtDashboardItemsSummary.Text = BuildBoardSummary(DashboardItems.All, k => DashboardItems.IsOn(_cfg, k), _dashboardItemsExpanded);
+        }
+        catch { }
+    }
+
+    private static string BuildBoardSummary(TaskbarItemDef[] defs, Func<string, bool> isOn, bool expanded)
+    {
+        int on = 0;
+        foreach (var d in defs) if (isOn(d.Key)) on++;
+        return $"已开 {on}/{defs.Length} · 点击{(expanded ? "收起" : "展开")} {(expanded ? "▴" : "▾")}";
+    }
+
+    private void TaskbarItemsHeader_Click(object sender, MouseButtonEventArgs e)
+    {
+        _taskbarItemsExpanded = !_taskbarItemsExpanded;
+        ApplyBoardItemsExpanded();
+        UpdateTaskbarItemValues();
+    }
+
+    private void DashboardItemsHeader_Click(object sender, MouseButtonEventArgs e)
+    {
+        _dashboardItemsExpanded = !_dashboardItemsExpanded;
+        ApplyBoardItemsExpanded();
+        UpdateTaskbarItemValues();
     }
 
     private void SyncDiagnosticsUi()
@@ -3396,7 +3459,18 @@ private static string FanTabLabel(ChannelView v)
         try { Strip?.NotifyConfigChanged(); } catch { }
     }
 
-    /// <summary>仅在设置页可见时刷新各任务栏开关右侧的实时数值，不打开设置不计算。</summary>
+    private void DashboardItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || b.Tag is not string key) return;
+        bool on = !DashboardItems.IsOn(_cfg, key);
+        DashboardItems.Set(_cfg, key, on);
+        _save();
+        SyncSettingsUi();
+        UpdateTaskbarItemValues();
+        try { _dashboard?.RefreshContentLayout(); } catch { }
+    }
+
+    /// <summary>仅在设置页可见时刷新两个看板内容列表中各开关右侧的实时数值，不打开设置不计算。</summary>
     private void UpdateTaskbarItemValues(SensorSnapshot s = null)
     {
         if (PageSettings.Visibility != Visibility.Visible) return;
@@ -3405,6 +3479,33 @@ private static string FanTabLabel(ChannelView v)
         {
             if (s == null || !s.Ready) { kv.Value.Text = "—"; continue; }
             kv.Value.Text = BuildTaskbarItemPreview(kv.Key, s);
+        }
+        foreach (var kv in _dashboardItemValueTexts)
+            kv.Value.Text = BuildDashboardItemPreview(kv.Key, s);
+    }
+
+    private string BuildDashboardItemPreview(string key, SensorSnapshot s)
+    {
+        switch (key)
+        {
+            case "fps":
+                {
+                    var f = _fps?.Current;
+                    if (f == null || !f.Fps.HasValue) return "—";
+                    return f.Low1.HasValue ? $"{f.Fps.Value:0} FPS / 1%L {f.Low1.Value:0}" : $"{f.Fps.Value:0} FPS";
+                }
+            case "time":
+                return DateTime.Now.ToString("HH:mm:ss");
+            case "cpu_gpu":
+            case "memory":
+            case "vram":
+            case "disk":
+            case "net":
+            case "band_hr":
+                if (s == null || !s.Ready) return key == "band_hr" ? "-- BPM" : "—";
+                return BuildTaskbarItemPreview(key, s);
+            default:
+                return "—";
         }
     }
 

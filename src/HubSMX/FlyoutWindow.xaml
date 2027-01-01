@@ -582,11 +582,22 @@
                                 </DockPanel>
                                 <Border Height="1" Background="{StaticResource LineB}"/>
                                 <StackPanel Margin="0,8,0,4">
-                                    <DockPanel Margin="0,0,0,4">
-                                        <TextBlock x:Name="TxtTaskbarItemHint" DockPanel.Dock="Right" Text="右侧实时数值（点选开关）" FontSize="9.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center"/>
-                                        <TextBlock Text="任务栏看板内容" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    </DockPanel>
-                                    <StackPanel x:Name="TaskbarItemPanel"/>
+                                    <Border x:Name="TaskbarItemsHeader" Background="#101823" BorderBrush="#2B3A4E" BorderThickness="1" CornerRadius="7" Padding="10,7" Margin="0,2,0,0" Cursor="Hand" MouseLeftButtonDown="TaskbarItemsHeader_Click">
+                                        <DockPanel>
+                                            <TextBlock x:Name="TxtTaskbarItemsSummary" DockPanel.Dock="Right" Text="已开 7/14 · 点击展开 ▾" FontSize="9.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="任务栏看板内容" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                    </Border>
+                                    <StackPanel x:Name="TaskbarItemPanel" Visibility="Collapsed" Margin="0,4,0,0"/>
+                                </StackPanel>
+                                <StackPanel Margin="0,2,0,4">
+                                    <Border x:Name="DashboardItemsHeader" Background="#101823" BorderBrush="#2B3A4E" BorderThickness="1" CornerRadius="7" Padding="10,7" Margin="0,2,0,0" Cursor="Hand" MouseLeftButtonDown="DashboardItemsHeader_Click">
+                                        <DockPanel>
+                                            <TextBlock x:Name="TxtDashboardItemsSummary" DockPanel.Dock="Right" Text="已开 8/8 · 点击展开 ▾" FontSize="9.5" Foreground="{StaticResource DimB}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="顶栏悬浮看板内容" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                    </Border>
+                                    <StackPanel x:Name="DashboardItemPanel" Visibility="Collapsed" Margin="0,4,0,0"/>
                                 </StackPanel>
                             </StackPanel>
                         </Border>

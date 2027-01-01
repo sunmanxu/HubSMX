@@ -116,6 +116,8 @@ public sealed class AppConfig
     public List<string> HiddenChannels { get; set; } = new();
     /// <summary>任务栏展示条各数值/模块开关（未写入的键使用 TaskbarItems 默认值）。</summary>
     public Dictionary<string, bool> TaskbarItems { get; set; } = new();
+    /// <summary>顶栏悬浮看板各数值/模块开关（未写入的键使用 DashboardItems 默认值）。</summary>
+    public Dictionary<string, bool> DashboardItems { get; set; } = new();
     /// <summary>是否在主面板显示外设卡片；默认开启。</summary>
     public bool ShowPeripheralCard { get; set; } = true;
     /// <summary>主面板各卡片显示开关（统一在设置页“卡片管理”控制）。</summary>
@@ -193,6 +195,36 @@ public static class TaskbarItems
         if (cfg == null) return;
         cfg.TaskbarItems ??= new();
         cfg.TaskbarItems[key] = on;
+    }
+}
+
+/// <summary>顶栏悬浮看板可开关的模块；键名尽量与任务栏看板内容保持一致，设置页使用同一种“选项 + 实时数值”行。</summary>
+public static class DashboardItems
+{
+    public static readonly TaskbarItemDef[] All =
+    {
+        new("fps", "FPS / 1% Low", true),
+        new("cpu_gpu", "CPU/GPU 温度功率", true),
+        new("memory", "内存占用", true),
+        new("vram", "显存占用", true),
+        new("disk", "磁盘读写", true),
+        new("net", "网络上下行", true),
+        new("time", "当前时间", true),
+        new("band_hr", "手环心率", true),
+    };
+
+    public static bool IsOn(AppConfig cfg, string key)
+    {
+        if (cfg?.DashboardItems != null && cfg.DashboardItems.TryGetValue(key, out bool v)) return v;
+        foreach (var d in All) if (d.Key == key) return d.DefaultOn;
+        return false;
+    }
+
+    public static void Set(AppConfig cfg, string key, bool on)
+    {
+        if (cfg == null) return;
+        cfg.DashboardItems ??= new();
+        cfg.DashboardItems[key] = on;
     }
 }
 

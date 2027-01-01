@@ -56,6 +56,7 @@ public static class SettingsStore
                     cfg.Channels ??= new();
                     cfg.HiddenChannels ??= new();
                     cfg.TaskbarItems ??= new();
+                    cfg.DashboardItems ??= new();
                     foreach (var cc in cfg.Channels.Values)
                     {
                         if (cc?.Points != null && cc.Points.Count >= 2)
