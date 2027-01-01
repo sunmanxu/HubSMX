@@ -42,7 +42,7 @@ public sealed class TaskbarStrip : Form
     private const int WS_VISIBLE = 0x10000000;
     private const int WS_CLIPSIBLINGS = 0x04000000;
     private const int SW_HIDE = 0;
-    private const int WM_LBUTTONDBLCLK = 0x0203;
+    private const int WM_LBUTTONDOWN = 0x0201;
 
     private static readonly HashSet<string> SystemTaskbarClasses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -139,7 +139,7 @@ public sealed class TaskbarStrip : Form
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == WM_LBUTTONDBLCLK)
+        if (m.Msg == WM_LBUTTONDOWN)
         {
             try { _onClick?.Invoke(); } catch { }
             m.Result = IntPtr.Zero;
@@ -170,10 +170,10 @@ public sealed class TaskbarStrip : Form
         DoubleBuffered = true;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Opaque, true);
         Cursor = Cursors.Hand;
-        SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, true);
+        SetStyle(ControlStyles.StandardClick, true);
 
         MouseEnter += (_, __) => { try { if (!IsForegroundFullscreen()) _onHover?.Invoke(); } catch { } };
-        // 默认双击任务栏信息条打开主面板（单次点击不动作，悬停仍展开）
+        // 默认单击任务栏信息条打开主面板，悬停仍展开
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
         _timer.Tick += (_, __) => TimerTick();
