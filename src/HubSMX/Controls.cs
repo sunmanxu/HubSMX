@@ -325,6 +325,22 @@ public sealed class HistoryChart : FrameworkElement
         if (ShowB) DrawSeries(_b, ColorB);
         if (ShowC) DrawSeries(_c, ColorC);
 
+        // 最新采样点标记：左端固定为“现在”，每条曲线在最左侧放一个对应颜色的小圆点
+        var dotRing = new Pen(UiPalette.Frozen("#0D141E"), 1);
+        dotRing.Freeze();
+        void DrawEndpointDot(double[] vals, Brush fill)
+        {
+            if (vals == null || vals.Length == 0 || nA < 1) return;
+            double raw = vals[vals.Length - 1];
+            if (double.IsNaN(raw) || double.IsInfinity(raw)) return;
+            double v = Math.Clamp(raw, min, max);
+            double y = padT + ph - ph * (v - min) / (max - min);
+            dc.DrawEllipse(fill, dotRing, new Point(padL, y), 2.8, 2.8);
+        }
+        DrawEndpointDot(_a, ColorA);
+        if (ShowB) DrawEndpointDot(_b, ColorB);
+        if (ShowC) DrawEndpointDot(_c, ColorC);
+
         // 鼠标悬停：显示对应时刻的读数
         double curveEndX = padL + Math.Max(0, nA - 1) * slotStep;
         if (!double.IsNaN(_hoverX) && _hoverX >= padL && _hoverX <= curveEndX + slotStep * 0.5)
