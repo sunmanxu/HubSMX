@@ -11,12 +11,23 @@ namespace HubSMX;
 internal static class TrayMenuColors
 {
     public static readonly Color Bg = Color.FromArgb(17, 24, 36);
-    public static readonly Color Border = Color.FromArgb(45, 61, 82);
-    public static readonly Color Text = Color.FromArgb(222, 232, 244);
+    public static readonly Color BgTop = Color.FromArgb(22, 32, 48);
+    public static readonly Color BgBottom = Color.FromArgb(13, 19, 30);
+    public static readonly Color Border = Color.FromArgb(52, 71, 96);
+    public static readonly Color BorderSoft = Color.FromArgb(33, 47, 67);
+    public static readonly Color Text = Color.FromArgb(228, 237, 247);
     public static readonly Color Muted = Color.FromArgb(148, 165, 187);
-    public static readonly Color Divider = Color.FromArgb(39, 53, 72);
+    public static readonly Color Divider = Color.FromArgb(42, 57, 78);
+    public static readonly Color HoverTop = Color.FromArgb(42, 68, 104);
+    public static readonly Color HoverBottom = Color.FromArgb(31, 51, 80);
     public static readonly Color Hover = Color.FromArgb(37, 59, 88);
+    public static readonly Color HoverPrimaryTop = Color.FromArgb(62, 132, 238);
+    public static readonly Color HoverPrimaryBottom = Color.FromArgb(40, 99, 204);
     public static readonly Color HoverPrimary = Color.FromArgb(45, 111, 214);
+    public static readonly Color PrimaryBg = Color.FromArgb(23, 38, 61);
+    public static readonly Color PrimaryBorder = Color.FromArgb(42, 72, 112);
+    public static readonly Color HoverDangerTop = Color.FromArgb(96, 45, 54);
+    public static readonly Color HoverDangerBottom = Color.FromArgb(70, 32, 40);
     public static readonly Color HoverDanger = Color.FromArgb(82, 38, 46);
 }
 
@@ -35,12 +46,13 @@ internal sealed class TrayMenu : ContextMenuStrip
     {
         BackColor = TrayMenuColors.Bg;
         ForeColor = TrayMenuColors.Text;
-        Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
+        Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Regular, GraphicsUnit.Point);
         ShowImageMargin = false;
         ShowCheckMargin = false;
         DropShadowEnabled = true;
         Renderer = new TrayMenuRenderer();
-        Padding = new Padding(6);
+        Padding = new Padding(7);
+        MinimumSize = new Size(210, 0);
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -84,7 +96,7 @@ internal sealed class TrayMenu : ContextMenuStrip
     private void ApplyRoundedRegion()
     {
         if (!IsHandleCreated || Width <= 0 || Height <= 0) return;
-        using var path = TrayHost.RoundedRect(new RectangleF(0, 0, Width, Height), 10);
+        using var path = TrayHost.RoundedRect(new RectangleF(0, 0, Width, Height), 12);
         var r = new Region(path);
         var old = Region;
         Region = r;
@@ -101,49 +113,79 @@ internal sealed class TrayMenuRenderer : ToolStripProfessionalRenderer
 
     protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
     {
-        e.Graphics.Clear(TrayMenuColors.Bg);
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var rect = new RectangleF(0, 0, e.AffectedBounds.Width, e.AffectedBounds.Height);
+        using var bg = new LinearGradientBrush(rect, TrayMenuColors.BgTop, TrayMenuColors.BgBottom, LinearGradientMode.Vertical);
+        g.FillRectangle(bg, e.AffectedBounds);
     }
 
     protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using var path = TrayHost.RoundedRect(new RectangleF(0.5f, 0.5f, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1), 9.5f);
-        using var pen = new Pen(TrayMenuColors.Border, 1);
+        var outer = new RectangleF(0.5f, 0.5f, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+        using var path = TrayHost.RoundedRect(outer, 11.5f);
+        using var border = new LinearGradientBrush(outer, Color.FromArgb(72, 98, 132), TrayMenuColors.BorderSoft, LinearGradientMode.Vertical);
+        using var pen = new Pen(border, 1);
         g.DrawPath(pen, path);
     }
 
     protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
     {
-        if (!e.Item.Selected || !e.Item.Enabled) return;
+        if (!e.Item.Enabled) return;
         string tag = e.Item.Tag as string;
-        Color fill = tag == "danger" ? TrayMenuColors.HoverDanger
-            : tag == "primary" ? TrayMenuColors.HoverPrimary
-            : TrayMenuColors.Hover;
+        bool selected = e.Item.Selected;
+        if (!selected && tag != "primary") return;
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         var r = new RectangleF(0.5f, 0.5f, e.Item.Width - 1, e.Item.Height - 1);
-        using var path = TrayHost.RoundedRect(r, 6);
-        using var brush = new SolidBrush(fill);
-        g.FillPath(brush, path);
+        using var path = TrayHost.RoundedRect(r, 8);
+        if (!selected)
+        {
+            using var brush = new SolidBrush(TrayMenuColors.PrimaryBg);
+            using var pen = new Pen(TrayMenuColors.PrimaryBorder, 1);
+            g.FillPath(brush, path);
+            g.DrawPath(pen, path);
+            return;
+        }
+        Color top = tag == "danger" ? TrayMenuColors.HoverDangerTop
+            : tag == "primary" ? TrayMenuColors.HoverPrimaryTop
+            : TrayMenuColors.HoverTop;
+        Color bottom = tag == "danger" ? TrayMenuColors.HoverDangerBottom
+            : tag == "primary" ? TrayMenuColors.HoverPrimaryBottom
+            : TrayMenuColors.HoverBottom;
+        using var fill = new LinearGradientBrush(r, top, bottom, LinearGradientMode.Vertical);
+        g.FillPath(fill, path);
     }
 
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
     {
         string tag = e.Item.Tag as string;
-        if (!e.Item.Enabled) e.TextColor = TrayMenuColors.Muted;
-        else if (e.Item.Selected) e.TextColor = tag == "danger" ? Color.FromArgb(255, 214, 214) : Color.White;
-        else e.TextColor = tag == "danger" ? Color.FromArgb(242, 155, 155)
-            : tag == "primary" ? Color.FromArgb(235, 243, 255)
+        Color color;
+        if (!e.Item.Enabled) color = TrayMenuColors.Muted;
+        else if (e.Item.Selected) color = tag == "danger" ? Color.FromArgb(255, 222, 222) : Color.White;
+        else color = tag == "danger" ? Color.FromArgb(244, 160, 164)
+            : tag == "primary" ? Color.FromArgb(224, 238, 255)
             : TrayMenuColors.Text;
-        base.OnRenderItemText(e);
+        var bounds = new Rectangle(0, 0, e.Item.Width, e.Item.Height);
+        TextRenderer.DrawText(e.Graphics, e.Text, e.Item.Font, bounds, color,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
     }
 
     protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
     {
         int y = e.Item.Height / 2;
-        using var pen = new Pen(TrayMenuColors.Divider, 1);
-        e.Graphics.DrawLine(pen, 10, y, e.Item.Width - 10, y);
+        var rect = new RectangleF(18, y, Math.Max(0, e.Item.Width - 36), 1);
+        using var brush = new LinearGradientBrush(rect, Color.FromArgb(0, TrayMenuColors.Divider), TrayMenuColors.Divider, LinearGradientMode.Horizontal);
+        var blend = new ColorBlend(3)
+        {
+            Colors = new[] { Color.FromArgb(0, TrayMenuColors.Divider), TrayMenuColors.Divider, Color.FromArgb(0, TrayMenuColors.Divider) },
+            Positions = new[] { 0f, 0.5f, 1f }
+        };
+        brush.InterpolationColors = blend;
+        e.Graphics.FillRectangle(brush, rect);
     }
 }
 
@@ -193,16 +235,18 @@ public sealed class TrayHost : IDisposable
 
         var menu = new TrayMenu();
         _menu = menu;
-        _menu.Padding = new Padding(6);
-        _menu.MinimumSize = new Size(204, 0);
+        _menu.Padding = new Padding(7);
+        _menu.MinimumSize = new Size(210, 0);
         ToolStripMenuItem AddItem(string text, Action onClick, string tag = null)
         {
             var it = new ToolStripMenuItem(text)
             {
                 AutoSize = false,
-                Width = 192,
-                Height = 34,
-                Padding = new Padding(12, 0, 10, 0),
+                Width = 196,
+                Height = 38,
+                Padding = new Padding(0),
+                Margin = new Padding(0),
+                TextAlign = ContentAlignment.MiddleCenter,
                 Tag = tag,
                 ForeColor = TrayMenuColors.Text
             };
@@ -212,7 +256,7 @@ public sealed class TrayHost : IDisposable
         }
         AddItem("打开 HubSMX 面板", () => OpenRequested?.Invoke(), "primary");
         AddItem("全部恢复自动", () => AllAutoRequested?.Invoke());
-        var sep = new ToolStripSeparator { AutoSize = false, Width = 192, Height = 9, Margin = new Padding(0) };
+        var sep = new ToolStripSeparator { AutoSize = false, Width = 196, Height = 11, Margin = new Padding(0) };
         _menu.Items.Add(sep);
         AddItem("退出", () => ExitRequested?.Invoke(), "danger");
         _icon.ContextMenuStrip = _menu;
