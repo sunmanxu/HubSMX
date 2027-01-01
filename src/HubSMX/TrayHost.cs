@@ -411,7 +411,9 @@ public sealed class TrayHost : IDisposable
 
     public void Balloon(string title, string text)
     {
-        try { _icon.ShowBalloonTip(4500, title, text, ToolTipIcon.Info); } catch { }
+        // 不弹右下角系统气泡通知，避免遮挡视野；提示统一留在软件界面内展示。
+        _ = title;
+        _ = text;
     }
 
     public void Dispose()
