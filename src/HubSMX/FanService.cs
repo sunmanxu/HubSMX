@@ -1156,7 +1156,7 @@ public sealed class FanService : IDisposable
             foreach (var g in _gpuHws)
             {
                 double? gt = ReadGpuTempFromHw(g);
-                double? gl = Read(g, SensorType.Load, "GPU Core");
+                double? gl = ReadGpuLoadFromHw(g);
                 double? gp = ReadAny(g, SensorType.Power, "GPU Package", "GPU Power", "GPU PPT", "GPU Board Power");
                 sb.AppendLine($"  - [{g.HardwareType}] {g.Name} | 分类={(IsIntegratedGpu(g) ? "核显" : "独显")} | 温度={(gt.HasValue ? $"{gt.Value:0.0} ℃" : "--")} | 负载={(gl.HasValue ? $"{gl.Value:0}%" : "--")} | 功耗={(gp.HasValue ? $"{gp.Value:0.0}W" : "--")}");
             }
@@ -1438,7 +1438,7 @@ public sealed class FanService : IDisposable
         try
         {
             if (ReadGpuTempFromHw(g).HasValue) score += 2;
-            if (Read(g, SensorType.Load, "GPU Core").HasValue) score += 2;
+            if (ReadGpuLoadFromHw(g).HasValue) score += 2;
             if (ReadAny(g, SensorType.Power, "GPU Package", "GPU Power", "GPU PPT", "GPU Board Power").HasValue) score += 1;
             if (Read(g, SensorType.Clock, "GPU Core").HasValue) score += 1;
         }
@@ -1746,12 +1746,25 @@ public sealed class FanService : IDisposable
             return null;
         }
 
+        double? TryIgpuSharedTemp()
+        {
+            if (integrated.Count == 0 || orderedAll.Any(IsDiscreteGpu)) return null;
+            return ReadCpuPackageTemp();
+        }
+
         if (mode == "igpu")
         {
             foreach (var g in integrated)
             {
                 double? v = TryHw(g);
                 if (v.HasValue) { source = lastSource; return v; }
+            }
+            double? shared = TryIgpuSharedTemp();
+            if (shared.HasValue)
+            {
+                source = "核显 · 共享 CPU 封装温度";
+                reason = "核显没有独立温度传感器，使用 CPU 封装温度近似";
+                return shared;
             }
             source = "无";
             reason = integrated.Count == 0 ? "未检测到核显" : "核显没有有效温度读数";
@@ -1790,6 +1803,13 @@ public sealed class FanService : IDisposable
             double? v = TryHw(g);
             if (v.HasValue) { source = lastSource; return v; }
         }
+        double? igpuShared = TryIgpuSharedTemp();
+        if (igpuShared.HasValue)
+        {
+            source = "核显 · 共享 CPU 封装温度";
+            reason = "核显没有独立温度传感器，使用 CPU 封装温度近似";
+            return igpuShared;
+        }
 
         source = "无";
         string baseReason = orderedAll.Count == 0
@@ -1824,13 +1844,61 @@ public sealed class FanService : IDisposable
         return null;
     }
 
+    private double? ReadGpuLoad()
+    {
+        foreach (var g in OrderedGpuHws())
+        {
+            double? v = ReadGpuLoadFromHw(g);
+            if (v.HasValue) return v;
+        }
+        return ReadGpuOverallLoadFromPdh();
+    }
+
+    /// <summary>优先读 "GPU Core"；Intel/AMD 核显在 LHM 里常按 D3D 引擎分别暴露占用，取最忙引擎。</summary>
+    private static double? ReadGpuLoadFromHw(IHardware hw)
+    {
+        if (hw == null) return null;
+        double? named = ReadAny(hw, SensorType.Load, "GPU Core", "GPU Load", "GPU Core Load");
+        if (named.HasValue && named.Value >= 0 && named.Value <= 100) return named.Value;
+        double? max = null;
+        foreach (var s in hw.Sensors)
+        {
+            if (s.SensorType != SensorType.Load || !s.Value.HasValue) continue;
+            string n = s.Name ?? "";
+            if (!n.StartsWith("D3D", StringComparison.OrdinalIgnoreCase)) continue;
+            double val = s.Value.Value;
+            if (val < 0 || val > 100) continue;
+            if (!max.HasValue || val > max.Value) max = val;
+        }
+        return max;
+    }
+
+    private double? ReadCpuPackageTemp()
+    {
+        if (_cpuHw == null) return null;
+        double? v = ReadAny(_cpuHw, SensorType.Temperature,
+            "CPU Package", "Core Max", "CPU Core Max", "Core Average", "CCDs Max (Tdie)");
+        if (v.HasValue && v.Value > 0 && v.Value < 150) return v.Value;
+        double? max = null;
+        foreach (var s in _cpuHw.Sensors)
+        {
+            if (s.SensorType != SensorType.Temperature || !s.Value.HasValue) continue;
+            string n = s.Name ?? "";
+            if (n.StartsWith("Distance", StringComparison.OrdinalIgnoreCase)) continue;
+            double val = s.Value.Value;
+            if (val <= 0 || val >= 150) continue;
+            if (!max.HasValue || val > max.Value) max = val;
+        }
+        return max;
+    }
+
     private (double? UsedMb, double? TotalMb) ReadGpuVram()
     {
         double? firstUsed = null, firstTotal = null;
         foreach (var g in OrderedGpuHws())
         {
-            var used = Read(g, SensorType.SmallData, "GPU Memory Used");
-            var total = Read(g, SensorType.SmallData, "GPU Memory Total");
+            var used = ReadAny(g, SensorType.SmallData, "GPU Memory Used", "D3D Shared Memory Used");
+            var total = ReadAny(g, SensorType.SmallData, "GPU Memory Total", "D3D Shared Memory Total");
             if (used.HasValue && total.HasValue) return (used, total);
             if (firstUsed == null && used.HasValue) firstUsed = used;
             if (firstTotal == null && total.HasValue) firstTotal = total;
@@ -2019,8 +2087,7 @@ public sealed class FanService : IDisposable
         snap.GpuTempReason = _lastGpuTempReason;
         // 多显卡/显卡直连：各项指标按“独显优先”逐项回退，避免主显卡没有某项传感器时整项变成 --
         snap.GpuHotspot = ReadGpuMetric(SensorType.Temperature, "GPU Hot Spot", "GPU Hotspot");
-        snap.GpuLoad = ReadGpuMetric(SensorType.Load, "GPU Core");
-        if (!snap.GpuLoad.HasValue) snap.GpuLoad = ReadGpuOverallLoadFromPdh();
+        snap.GpuLoad = ReadGpuLoad();
         snap.GpuPower = ReadGpuMetric(SensorType.Power, "GPU Package", "GPU Power", "GPU PPT", "GPU Board Power");
         snap.GpuVoltage = ReadGpuVoltage();
         snap.GpuClockMhz = ReadGpuMetric(SensorType.Clock, "GPU Core");

@@ -1176,7 +1176,7 @@ public sealed class TaskbarStrip : Form
             g.DrawLines(pen, linePts.ToArray());
         }
 
-        var last = linePts[0];
+        var last = linePts[linePts.Count - 1];
         float dr = 2.2f * s;
         using var dot = new SolidBrush(Color.FromArgb(255, 180, 84));
         using var dp = new Pen(Color.FromArgb(30, 20, 8), Math.Max(1f, s));
