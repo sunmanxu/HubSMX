@@ -1150,7 +1150,9 @@ public sealed class TaskbarStrip : Form
         PointF Map(int idx)
         {
             double v = Math.Clamp(vals[start + idx], mn, mx);
-            float px = r.X + padL + stepX * idx;
+            // 左侧固定为最新数据，较旧的数据依次排在右侧；满 90 个槽位后向右滚动
+            int off = n - 1 - idx;
+            float px = r.X + padL + stepX * off;
             float py = r.Y + bottom - (float)((v - mn) / (mx - mn)) * (bottom - top);
             return new PointF(px, py);
         }
@@ -1174,7 +1176,7 @@ public sealed class TaskbarStrip : Form
             g.DrawLines(pen, linePts.ToArray());
         }
 
-        var last = linePts[linePts.Count - 1];
+        var last = linePts[0];
         float dr = 2.2f * s;
         using var dot = new SolidBrush(Color.FromArgb(255, 180, 84));
         using var dp = new Pen(Color.FromArgb(30, 20, 8), Math.Max(1f, s));

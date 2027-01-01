@@ -165,10 +165,10 @@ public sealed class HistoryChart : FrameworkElement
             double stepX = pw / Math.Max(1, Capacity - 1);
             if (n > 0 && pos.X <= padL + (n - 1) * stepX + stepX * 0.5)
             {
-                int i = Math.Clamp((int)Math.Round((pos.X - padL) / stepX), 0, n - 1);
+                int off = Math.Clamp((int)Math.Round((pos.X - padL) / stepX), 0, n - 1);
                 int mins = Minutes <= 10 ? 10 : Minutes <= 30 ? 30 : 60;
-                double sec = n <= 1 ? 0 : (n - 1 - i) * (mins * 60.0) / Math.Max(1, Capacity - 1);
-                int src = start + i;
+                double sec = n <= 1 ? 0 : off * (mins * 60.0) / Math.Max(1, Capacity - 1);
+                int src = _a.Length - 1 - off;
                 TryGetClickTime(src, sec, out DateTime clickUtc);
                 _hoverX = pos.X;
                 InvalidateVisual();
@@ -267,7 +267,7 @@ public sealed class HistoryChart : FrameworkElement
             }
         }
 
-        // 横轴固定容量：左边是开始，右边是结束；数据从左往右增长，满一小时后滚动
+        // 横轴固定容量：左边是现在（最新），旧数据往右排；满一小时后新数据从左边进入、旧数据向右滚出
         var tickPen = new Pen(UiPalette.Frozen("#33455E"), 1);
         tickPen.Freeze();
         double axisY = padT + ph;
@@ -281,15 +281,15 @@ public sealed class HistoryChart : FrameworkElement
             double tx = padL + pw * i / (double)tickCount;
             dc.DrawLine(tickPen, new Point(tx, axisY), new Point(tx, axisY + 3));
         }
-        var ftL = Ft($"{maxMins}", 8.5, UiPalette.Dim);
+        var ftL = Ft("现在", 8.5, UiPalette.Dim);
         dc.DrawText(ftL, new Point(padL, h - ftL.Height - 1));
         for (int i = 1; i < tickCount; i++)
         {
             double tx = padL + pw * i / (double)tickCount;
-            var ftm = Ft($"{maxMins - i * tickStep}", 8.5, UiPalette.Dim);
+            var ftm = Ft($"{i * tickStep}", 8.5, UiPalette.Dim);
             dc.DrawText(ftm, new Point(tx - ftm.Width / 2, h - ftm.Height - 1));
         }
-        var ftR = Ft("现在", 8.5, UiPalette.Dim);
+        var ftR = Ft($"{maxMins}", 8.5, UiPalette.Dim);
         dc.DrawText(ftR, new Point(padL + pw - ftR.Width, h - ftR.Height - 1));
 
         double slotStep = pw / Math.Max(1, Capacity - 1);
@@ -304,7 +304,7 @@ public sealed class HistoryChart : FrameworkElement
             Point MapOff(int off)
             {
                 double v = Math.Clamp(vals[vals.Length - 1 - off], min, max);
-                double x = padL + (nA - 1 - off) * slotStep;
+                double x = padL + off * slotStep;
                 double y = padT + ph - ph * (v - min) / (max - min);
                 return new Point(x, y);
             }
@@ -333,9 +333,9 @@ public sealed class HistoryChart : FrameworkElement
             {
                 if (nA > 0)
                 {
-                    int i = nA <= 1 ? 0 : Math.Clamp((int)Math.Round((_hoverX - padL) / slotStep), 0, nA - 1);
-                    int src = startA + i;
-                    double hx = padL + i * slotStep;
+                    int off = nA <= 1 ? 0 : Math.Clamp((int)Math.Round((_hoverX - padL) / slotStep), 0, nA - 1);
+                    int src = _a.Length - 1 - off;
+                    double hx = padL + off * slotStep;
                     double rawA = _a[Math.Min(src, _a.Length - 1)];
                     double va = Math.Clamp(rawA, min, max);
                     double ya = padT + ph - ph * (va - min) / (max - min);
@@ -346,7 +346,7 @@ public sealed class HistoryChart : FrameworkElement
                     dc.DrawEllipse(ColorA, null, new Point(hx, ya), 2.4, 2.4);
                     double? vb = null, yb = null;
                     double rawB = 0;
-                    int idxB = _b.Length - 1 - (nA - 1 - i);
+                    int idxB = _b.Length - 1 - off;
                     if (ShowB && idxB >= 0 && idxB < _b.Length)
                     {
                         rawB = _b[idxB];
@@ -356,7 +356,7 @@ public sealed class HistoryChart : FrameworkElement
                     }
                     double? vc = null, yc = null;
                     double rawC = 0;
-                    int idxC = _c.Length - 1 - (nA - 1 - i);
+                    int idxC = _c.Length - 1 - off;
                     if (ShowC && idxC >= 0 && idxC < _c.Length)
                     {
                         rawC = _c[idxC];
@@ -365,7 +365,7 @@ public sealed class HistoryChart : FrameworkElement
                         dc.DrawEllipse(ColorC, null, new Point(hx, yc.Value), 2.4, 2.4);
                     }
 
-                    double sec = nA <= 1 ? 0 : (nA - 1 - i) * (maxMins * 60.0) / Math.Max(1, Capacity - 1);
+                    double sec = nA <= 1 ? 0 : off * (maxMins * 60.0) / Math.Max(1, Capacity - 1);
                     if (_times.Length == _a.Length && _times.Length > 0 && src >= 0 && src < _times.Length)
                         sec = Math.Max(0, (_times[_times.Length - 1] - _times[src]).TotalSeconds);
                     string time = sec < 2 ? "现在" : sec < 60 ? $"{sec:0}秒前" : $"{(int)(sec / 60)}分{(int)(sec % 60):00}秒前";
