@@ -1799,6 +1799,8 @@ public partial class FlyoutWindow : Window
             var root = new Border
             {
                 Background = UiPalette.Frozen("#101823"),
+                BorderBrush = Brushes.Transparent,
+                BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(5),
                 Padding = new Thickness(8, 4, 8, 4),
                 Margin = new Thickness(0, 0, 0, 4)
@@ -1838,27 +1840,40 @@ public partial class FlyoutWindow : Window
         EnsureDiskHealthRows(disks.Count);
         TxtDiskHealthEmpty.Visibility = disks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         double? maxTemp = null;
+        int zeroEErrors = 0;
         for (int i = 0; i < disks.Count; i++)
         {
             var d = disks[i];
             var row = _diskHealthRows[i];
             row.Root.Visibility = Visibility.Visible;
+            bool red = d.HasZeroEError;
+            if (red) zeroEErrors++;
+            // 仅让出现 0E 的这块硬盘信息行变红背景，磁盘卡片本身保持原样
+            row.Root.Background = UiPalette.Frozen(red ? "#5C1C22" : "#101823");
+            row.Root.BorderBrush = UiPalette.Frozen(red ? "#E5484D" : "#101823");
             row.Name.Text = string.IsNullOrWhiteSpace(d.Name) ? "存储设备" : d.Name;
+            row.Name.Foreground = UiPalette.Frozen(red ? "#FFE2E2" : "#8795A8");
+            row.Info.Foreground = UiPalette.Frozen(red ? "#FFD0D2" : "#5D6B7E");
             row.Temp.Text = FmtTemp(d.TempC);
-            row.Temp.Foreground = UiPalette.TempBrush(d.TempC);
+            row.Temp.Foreground = red ? UiPalette.Frozen("#FFB8BC") : UiPalette.TempBrush(d.TempC);
             if (d.TempC.HasValue && (!maxTemp.HasValue || d.TempC.Value > maxTemp.Value)) maxTemp = d.TempC;
 
             var parts = new List<string>();
+            if (d.HasZeroEError) parts.Add($"0E {d.Smart0E} 数据完整性错误");
+            else if (d.Smart0EKnown) parts.Add("0E 0");
             if (d.LifePct.HasValue) parts.Add($"寿命 {d.LifePct.Value:0}%");
             if (d.UsedSpacePct.HasValue) parts.Add($"已用 {d.UsedSpacePct.Value:0}%");
             if (d.FreeGB.HasValue && d.TotalGB.HasValue && d.TotalGB.Value > 0)
                 parts.Add($"{d.FreeGB.Value:0.#}/{d.TotalGB.Value:0.#}G 可用");
             parts.Add($"读 {RateFormat.Compact(d.ReadBps ?? 0)} 写 {RateFormat.Compact(d.WriteBps ?? 0)}");
             row.Info.Text = string.Join(" · ", parts);
-            row.Root.ToolTip = $"{row.Name.Text}\n温度 {row.Temp.Text} · " + string.Join(" · ", parts);
+            string zeroENote = d.Smart0EKnown
+                ? (d.HasZeroEError ? $"0E：{d.Smart0E}（媒体与数据完整性错误）" : "0E：0（正常）")
+                : "0E：未读取到";
+            row.Root.ToolTip = $"{row.Name.Text}\n温度 {row.Temp.Text} · {zeroENote}\n" + string.Join(" · ", parts);
         }
         TxtDiskHealthSummary.Text = disks.Count > 0
-            ? $"{disks.Count} 块盘" + (maxTemp.HasValue ? $" · 最高 {maxTemp.Value:0}℃" : "")
+            ? $"{disks.Count} 块盘" + (maxTemp.HasValue ? $" · 最高 {maxTemp.Value:0}℃" : "") + (zeroEErrors > 0 ? $" · {zeroEErrors} 块 0E 异常" : "")
             : "";
     }
 

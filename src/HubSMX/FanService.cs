@@ -147,6 +147,10 @@ public sealed class StorageHealthInfo
     public double? TotalGB;
     public double? ReadBps;
     public double? WriteBps;
+    public int DiskIndex = -1;
+    public bool Smart0EKnown;
+    public ulong Smart0E;
+    public bool HasZeroEError => Smart0EKnown && Smart0E > 0;
 }
 
 /// <summary>单次进程采样记录的前五名（只保留 TOP5，按时间窗口滚动聚合）。</summary>
@@ -1118,6 +1122,18 @@ public sealed class FanService : IDisposable
                         double? usedLife = Read(st, SensorType.Level, "Percentage Used");
                         if (usedLife.HasValue) life = Math.Clamp(100 - usedLife.Value, 0, 100);
                     }
+                    int diskIdx = -1;
+                    try
+                    {
+                        string ident = st.Identifier?.ToString() ?? "";
+                        int slash = ident.LastIndexOfAny(new[] { '/', '\\' });
+                        if (slash >= 0 && slash < ident.Length - 1)
+                            int.TryParse(ident.Substring(slash + 1), out diskIdx);
+                    }
+                    catch { }
+                    bool zeroEKnown = false;
+                    ulong zeroE = 0;
+                    if (diskIdx >= 0) zeroEKnown = StorageSmartReader.TryReadZeroE(diskIdx, out zeroE);
                     res.Add(new StorageHealthInfo
                     {
                         Name = st.Name,
@@ -1127,7 +1143,10 @@ public sealed class FanService : IDisposable
                         FreeGB = Read(st, SensorType.Data, "Free Space"),
                         TotalGB = Read(st, SensorType.Data, "Total Space"),
                         ReadBps = Read(st, SensorType.Throughput, "Read Rate"),
-                        WriteBps = Read(st, SensorType.Throughput, "Write Rate")
+                        WriteBps = Read(st, SensorType.Throughput, "Write Rate"),
+                        DiskIndex = diskIdx,
+                        Smart0EKnown = zeroEKnown,
+                        Smart0E = zeroE
                     });
                 }
                 catch { }
