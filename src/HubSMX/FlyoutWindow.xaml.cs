@@ -4052,7 +4052,7 @@ private static string FanTabLabel(ChannelView v)
             case "net":
                 return $"↑ {RateFormat.Compact(s.NetUpBps ?? 0)} / ↓ {RateFormat.Compact(s.NetDownBps ?? 0)}";
             case "net_today":
-                return $"今日↑ {Daily(s.TodayNetUpBytes)} / 今日↓ {Daily(s.TodayNetDownBytes)}";
+                return $"日↑ {Daily(s.TodayNetUpBytes)} / 日↓ {Daily(s.TodayNetDownBytes)}";
             case "power_chart":
                 int cpuW = s.CpuPower.HasValue ? (int)Math.Round(s.CpuPower.Value, MidpointRounding.AwayFromZero) : 0;
                 int gpuW = s.GpuPower.HasValue ? (int)Math.Round(s.GpuPower.Value, MidpointRounding.AwayFromZero) : 0;

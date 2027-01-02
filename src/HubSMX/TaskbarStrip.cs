@@ -730,7 +730,7 @@ public sealed class TaskbarStrip : Form
             float labelW = Math.Max(Measure(g, "C", fLabel), Measure(g, "G", fLabel));
             float colonW = Measure(g, ":", fLabel);
             float diskLabelW = Math.Max(Measure(g, "读", fDiskLabel), Measure(g, "写", fDiskLabel));
-            float todayLabelW = Math.Max(Measure(g, "今日↑", fDiskLabel), Measure(g, "今日↓", fDiskLabel));
+            float todayLabelW = Math.Max(Measure(g, "日↑", fDiskLabel), Measure(g, "日↓", fDiskLabel));
             float arrowW = Math.Max(Measure(g, "↑", fLabel), Measure(g, "↓", fLabel));
             float heartLabelW = Measure(g, "♥ 心率", fLabel);
             float sampleHrW = Math.Max(heartLabelW, Measure(g, "188", fVal) + 2 + Measure(g, "BPM", fUnit));
@@ -882,7 +882,7 @@ public sealed class TaskbarStrip : Form
         float labelW = Math.Max(Measure(g, "C", fLabel), Measure(g, "G", fLabel));
         float colonW = Measure(g, ":", fLabel);
         float diskLabelW = Math.Max(Measure(g, "读", fDiskLabel), Measure(g, "写", fDiskLabel));
-        float todayLabelW = Math.Max(Measure(g, "今日↑", fDiskLabel), Measure(g, "今日↓", fDiskLabel));
+        float todayLabelW = Math.Max(Measure(g, "日↑", fDiskLabel), Measure(g, "日↓", fDiskLabel));
         float arrowW = Math.Max(Measure(g, "↑", fLabel), Measure(g, "↓", fLabel));
         float heartLabelW = Measure(g, "♥ 心率", fLabel);
         float sampleHrW = Math.Max(heartLabelW, Measure(g, "188", fVal) + 2 * s + Measure(g, "BPM", fUnit));
@@ -1034,9 +1034,9 @@ public sealed class TaskbarStrip : Form
         // 今日累计上传/下载总量（字节）：上行今日上传，下行今日下载
         if (todayOn)
         {
-            DrawText(g, "今日↑", fDiskLabel, Hex("#B48CFF"), col6X, row1Top, rowH);
+            DrawText(g, "日↑", fDiskLabel, Hex("#B48CFF"), col6X, row1Top, rowH);
             DrawText(g, _todayUpText, fVal, _netColor, todayRateX, row1Top, rowH);
-            DrawText(g, "今日↓", fDiskLabel, Hex("#3DDC97"), col6X, row2Top, rowH);
+            DrawText(g, "日↓", fDiskLabel, Hex("#3DDC97"), col6X, row2Top, rowH);
             DrawText(g, _todayDownText, fVal, _netColor, todayRateX, row2Top, rowH);
         }
 
