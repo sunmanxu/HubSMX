@@ -209,7 +209,7 @@ public sealed class FanService : IDisposable
     private sealed class TrendSeries
     {
         private const int HardCap = 10000;
-        private const int KeepMinutes = 65;
+        internal const int KeepMinutes = 65;
         public readonly List<double> Values = new();
         public readonly List<DateTime> Times = new();
 
@@ -231,6 +231,44 @@ public sealed class FanService : IDisposable
 
         public double[] ValuesSnapshot() => Values.ToArray();
         public DateTime[] TimesSnapshot() => Times.ToArray();
+
+        /// <summary>从磁盘恢复历史点（带时间戳），只保留 KeepMinutes 内并按时间去重排序。</summary>
+        public void Restore(DateTime[] times, double[] values, DateTime nowUtc)
+        {
+            if (times == null || values == null) return;
+            int n = Math.Min(times.Length, values.Length);
+            var cut = nowUtc.AddMinutes(-KeepMinutes);
+            var list = new List<(DateTime T, double V)>();
+            for (int i = 0; i < Values.Count && i < Times.Count; i++)
+                if (Times[i] >= cut) list.Add((Times[i], Values[i]));
+            for (int i = 0; i < n; i++)
+            {
+                if (times[i] < cut) continue;
+                if (double.IsNaN(values[i]) || double.IsInfinity(values[i])) continue;
+                list.Add((times[i], values[i]));
+            }
+            list.Sort((a, b) => a.T.CompareTo(b.T));
+            Values.Clear();
+            Times.Clear();
+            DateTime last = DateTime.MinValue;
+            foreach (var p in list)
+            {
+                if (Times.Count > 0 && p.T <= last)
+                {
+                    if (p.T == last) Values[Values.Count - 1] = p.V;
+                    continue;
+                }
+                Times.Add(p.T);
+                Values.Add(p.V);
+                last = p.T;
+            }
+            if (Values.Count > HardCap)
+            {
+                int drop = Values.Count - HardCap;
+                Values.RemoveRange(0, drop);
+                Times.RemoveRange(0, drop);
+            }
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -1242,6 +1280,8 @@ public sealed class FanService : IDisposable
     private readonly TrendSeries _diskWriteTrend = new();
     private readonly TrendSeries _memTrend = new();
     private readonly TrendSeries _cpuLoadTrend = new();
+    private DateTime _lastTrendSaveUtc = DateTime.MinValue;
+    private DateTime _lastRankSaveUtc = DateTime.MinValue;
     private Timer _timer;
     private volatile bool _running;
     private int _tick;
@@ -1391,6 +1431,7 @@ public sealed class FanService : IDisposable
         _computer.Open();
         Discover();
         RestoreHardwareDefaults();
+        RestoreHistoryFromDisk();
         try
         {
             _bandHeartRate.SetDeviceFilter(cfg?.BandDeviceFilter ?? "");
@@ -1399,6 +1440,79 @@ public sealed class FanService : IDisposable
         catch { }
         _running = true;
         _timer = new Timer(_ => PollSafe(), null, 200, Timeout.Infinite);
+    }
+
+    private IEnumerable<KeyValuePair<string, TrendSeries>> AllTrendSeries()
+    {
+        yield return new KeyValuePair<string, TrendSeries>("cpu_temp", _cpuTrend);
+        yield return new KeyValuePair<string, TrendSeries>("gpu_temp", _gpuTrend);
+        yield return new KeyValuePair<string, TrendSeries>("cpu_power", _cpuPowerTrend);
+        yield return new KeyValuePair<string, TrendSeries>("gpu_power", _gpuPowerTrend);
+        yield return new KeyValuePair<string, TrendSeries>("cpu_voltage", _cpuVoltageTrend);
+        yield return new KeyValuePair<string, TrendSeries>("gpu_voltage", _gpuVoltageTrend);
+        yield return new KeyValuePair<string, TrendSeries>("heart", _heartRateTrend);
+        yield return new KeyValuePair<string, TrendSeries>("net_up", _netUpTrend);
+        yield return new KeyValuePair<string, TrendSeries>("net_down", _netDownTrend);
+        yield return new KeyValuePair<string, TrendSeries>("disk_read", _diskReadTrend);
+        yield return new KeyValuePair<string, TrendSeries>("disk_write", _diskWriteTrend);
+        yield return new KeyValuePair<string, TrendSeries>("mem", _memTrend);
+        yield return new KeyValuePair<string, TrendSeries>("cpu_load", _cpuLoadTrend);
+    }
+
+    /// <summary>重启/热更新后接续落盘的走势曲线与 Top5 排行历史。</summary>
+    private void RestoreHistoryFromDisk()
+    {
+        try
+        {
+            var now = DateTime.UtcNow;
+            var trends = TrendHistoryStore.Load(now, TrendSeries.KeepMinutes);
+            if (trends.Count > 0)
+            {
+                foreach (var kv in AllTrendSeries())
+                    if (trends.TryGetValue(kv.Key, out var d)) kv.Value.Restore(d.Times, d.Values, now);
+                _cpuHist.Clear();
+                for (int i = Math.Max(0, _cpuTrend.Values.Count - 90); i < _cpuTrend.Values.Count; i++) _cpuHist.Add(_cpuTrend.Values[i]);
+                _gpuHist.Clear();
+                for (int i = Math.Max(0, _gpuTrend.Values.Count - 90); i < _gpuTrend.Values.Count; i++) _gpuHist.Add(_gpuTrend.Values[i]);
+            }
+            var ranks = RankHistoryStore.Load(now, RankHistoryMinutes);
+            if (ranks.Count > 0)
+            {
+                lock (_rankLock)
+                {
+                    _rankHistory.Clear();
+                    _rankHistory.AddRange(ranks);
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void SaveTrendHistoryIfDue(DateTime nowUtc, bool force = false)
+    {
+        if (!force && _lastTrendSaveUtc != DateTime.MinValue && (nowUtc - _lastTrendSaveUtc).TotalSeconds < 15) return;
+        _lastTrendSaveUtc = nowUtc;
+        try
+        {
+            var data = new Dictionary<string, (DateTime[] Times, double[] Values)>();
+            foreach (var kv in AllTrendSeries())
+                data[kv.Key] = (kv.Value.TimesSnapshot(), kv.Value.ValuesSnapshot());
+            TrendHistoryStore.Save(data);
+        }
+        catch { }
+    }
+
+    private void SaveRankHistoryIfDue(DateTime nowUtc, bool force = false)
+    {
+        if (!force && _lastRankSaveUtc != DateTime.MinValue && (nowUtc - _lastRankSaveUtc).TotalSeconds < 15) return;
+        _lastRankSaveUtc = nowUtc;
+        try
+        {
+            List<ProcRankSample> copy;
+            lock (_rankLock) copy = new List<ProcRankSample>(_rankHistory);
+            if (copy.Count > 0) RankHistoryStore.Save(copy);
+        }
+        catch { }
     }
 
     public void Kick()
@@ -2569,6 +2683,10 @@ public sealed class FanService : IDisposable
         snap.MemTimes = _memTrend.TimesSnapshot();
         snap.CpuLoadTrend = _cpuLoadTrend.ValuesSnapshot();
 
+        // 曲线与 Top5 排行历史定期落盘（带时间戳），重启/热更新后可接续
+        SaveTrendHistoryIfDue(now);
+        SaveRankHistoryIfDue(now);
+
         // 通道视图
         foreach (var ch in _channels)
         {
@@ -2982,6 +3100,9 @@ public sealed class FanService : IDisposable
         try { _bandHeartRate.Dispose(); } catch { }
         lock (_pollLock)
         {
+            try { SaveTrendHistoryIfDue(DateTime.UtcNow, true); } catch { }
+            try { SaveRankHistoryIfDue(DateTime.UtcNow, true); } catch { }
+            try { DailyNetTracker.Flush(); } catch { }
             foreach (var ch in _channels)
             {
                 try

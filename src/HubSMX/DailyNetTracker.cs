@@ -16,6 +16,7 @@ public static class DailyNetTracker
     private sealed class State
     {
         public string Date { get; set; } = "";
+        public long SavedUtcTicks { get; set; }
         public ulong Up { get; set; }
         public ulong Down { get; set; }
         public Dictionary<string, ulong[]> Last { get; set; } = new();
@@ -51,21 +52,31 @@ public static class DailyNetTracker
         _loaded = true;
         try
         {
-            if (File.Exists(StatePath))
+            var st = TryLoad(StatePath);
+            if (st == null) st = TryLoad(StatePath + ".bak");
+            if (st != null && st.Date == TodayKey())
             {
-                var st = JsonSerializer.Deserialize<State>(File.ReadAllText(StatePath));
-                if (st != null && st.Date == TodayKey())
-                {
-                    st.Last ??= new();
-                    st.Date ??= "";
-                    _state = st;
-                    _hasCounters = true;
-                    return;
-                }
+                st.Last ??= new();
+                st.Date ??= "";
+                _state = st;
+                _hasCounters = true;
+                return;
             }
         }
         catch { }
         _state = new State { Date = TodayKey() };
+    }
+
+    private static State TryLoad(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var st = JsonSerializer.Deserialize<State>(File.ReadAllText(path));
+            if (st != null) st.Last ??= new();
+            return st;
+        }
+        catch { return null; }
     }
 
     private static ulong AddSat(ulong a, ulong b)
@@ -81,10 +92,31 @@ public static class DailyNetTracker
             string path = StatePath;
             string dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(path, JsonSerializer.Serialize(_state));
+            _state.SavedUtcTicks = DateTime.UtcNow.Ticks;
+            string json = JsonSerializer.Serialize(_state);
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, json);
+            try
+            {
+                if (File.Exists(path)) File.Replace(tmp, path, path + ".bak");
+                else File.Move(tmp, path);
+            }
+            catch
+            {
+                try { File.Move(tmp, path, true); } catch { }
+            }
             _lastSave = DateTime.UtcNow;
         }
         catch { }
+    }
+
+    /// <summary>退出前立即落盘（强制结束来不及调用时，每次采样后会定期落盘兜底）。</summary>
+    public static void Flush()
+    {
+        lock (Lock)
+        {
+            if (_state != null) SaveLocked();
+        }
     }
 
     /// <summary>采样一次并返回今日累计上传/下载字节数；有活动网卡或已有累计值时返回 true。</summary>
@@ -149,7 +181,7 @@ public static class DailyNetTracker
             _lastUp = _state.Up;
             _lastDown = _state.Down;
 
-            if (_lastSave == DateTime.MinValue || (now - _lastSave).TotalSeconds >= 15)
+            if (_lastSave == DateTime.MinValue || (now - _lastSave).TotalSeconds >= 5)
                 SaveLocked();
 
             up = _state.Up;

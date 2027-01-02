@@ -678,12 +678,27 @@ public partial class FlyoutWindow : Window
         {
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd == IntPtr.Zero || Root == null) return;
-            double os = WindowDpiScale(hwnd);
+            double os = 0;
+            if (TryGetPrimaryWorkAreaPx(out _, out double primaryScale) && primaryScale >= 0.5)
+                os = primaryScale;
+            else
+                os = WindowDpiScale(hwnd);
             if (os <= 0) os = 1.0;
             double target = UiScale.EffectiveScale();
             double k = Math.Clamp(target / os, 0.35, 1.5);
             bool first = double.IsNaN(_uiLayoutScale);
-            if (!first && Math.Abs(k - _uiLayoutScale) < 0.0005) return;
+            if (!first && Math.Abs(k - _uiLayoutScale) < 0.0005)
+            {
+                // 兜底：如果窗口宽度仍停留在异常的小宽度（例如从 4K 切回 2K 后遗留的 230 DIP），
+                // 即使比例系数相同也强制纠正为当前屏幕应有的宽度。
+                double expected = 460.0 * k;
+                if (double.IsNaN(Width) || Math.Abs(Width - expected) > 0.5)
+                {
+                    Width = expected;
+                    if (IsVisible) UpdateLayout();
+                }
+                return;
+            }
             _uiLayoutScale = k;
             UiScale.SetLayoutScale(Root, k);
             Width = 460.0 * k;
@@ -734,8 +749,10 @@ public partial class FlyoutWindow : Window
                 UpdateLayout();
             }
 
-            double winScale = WindowDpiScale(hwnd);
-            if (winScale <= 0) winScale = targetScale;
+            // 主面板固定在主屏，物理尺寸一律按主屏当前 DPI 换算；
+            // 切屏瞬间 HWND 的 DPI 可能还是旧值，用它会算出错误的物理宽高。
+            double winScale = targetScale;
+            if (winScale <= 0) winScale = 1.0;
 
             int rectW = 0, rectH = 0;
             if (GetWindowRect(hwnd, out var wr))

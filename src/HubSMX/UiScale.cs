@@ -84,12 +84,16 @@ internal static class UiScale
     {
         try
         {
+            // 主面板始终停靠在主屏，比例必须跟随主屏当前的系统 DPI；
+            // 不能信任窗口 HWND 的 DPI（Win+P 切屏后隐藏窗口的 HWND 可能还停留在旧 DPI，
+            // 会导致 4K 切回 2K 时 k 被算成 0.5，主面板被压成很小一条）。
+            if (TryGetPrimaryMonitor(out _, out _, out double primaryScale) && primaryScale >= 0.5)
+                return primaryScale;
             if (hwnd != IntPtr.Zero)
             {
                 uint d = GetDpiForWindow(hwnd);
                 if (d >= 96) return d / 96.0;
             }
-            if (TryGetPrimaryMonitor(out _, out _, out double s) && s >= 1.0) return s;
         }
         catch { }
         return 1.0;
