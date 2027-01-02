@@ -105,6 +105,8 @@ public partial class FlyoutWindow : Window
     private double _resizeStartHeight, _resizeBottom;
     private bool _syncingCurveEdit;
     private readonly HashSet<string> _hiddenCards = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> _cardOrder = new();
+    private static readonly string[] DefaultCardOrder = { "temp", "health", "perf_rank", "disk_health", "chart", "fan", "periph", "net_detail", "power", "gpu_power", "brightness", "hw_info" };
     private bool _revealHidden;
     private Popup _hiddenTip;
     private ContextMenu _cardMenu;
@@ -268,6 +270,7 @@ public partial class FlyoutWindow : Window
         ApplyChartRangeUi();
         UpdateChartTabs();
         InitSettingsUi();
+        ApplyCardOrderUi();
         ApplyCardVisibilityUi();
         InitBrightnessUi();
         try { InitGpuPowerUi(); } catch { }
@@ -926,40 +929,190 @@ public partial class FlyoutWindow : Window
         ScheduleReposition();
     }
 
+    private FrameworkElement CardElementFor(string key) => key switch
+    {
+        "temp" => TempCard,
+        "health" => HealthCard,
+        "perf_rank" => PerfRankCard,
+        "disk_health" => DiskHealthCard,
+        "chart" => ChartCard,
+        "periph" => PeriphCard,
+        "net_detail" => NetDetailCard,
+        "power" => PowerCard,
+        "gpu_power" => GpuPowerCard,
+        "brightness" => BrightnessCard,
+        "hw_info" => HwInfoCard,
+        _ => null
+    };
+
+    private bool IsCardEnabled(string key) => key switch
+    {
+        "temp" => _cfg.ShowTempCard,
+        "health" => _cfg.ShowHealthCard,
+        "perf_rank" => _cfg.ShowPerfRankCard,
+        "disk_health" => _cfg.ShowDiskHealthCard,
+        "chart" => _cfg.ShowChartCard,
+        "fan" => _cfg.ShowFanCard,
+        "periph" => _cfg.ShowPeripheralCard,
+        "net_detail" => _cfg.ShowNetDetailCard,
+        "power" => _cfg.ShowPowerCard,
+        "gpu_power" => _cfg.ShowGpuPowerCard,
+        "brightness" => _cfg.ShowBrightnessCard,
+        "hw_info" => _cfg.ShowHwInfoCard,
+        _ => false
+    };
+
+    private bool IsCardVisibleInOrder(string key) => CardShown(key, IsCardEnabled(key));
+
+    private void NormalizeCardOrder()
+    {
+        var normalized = new List<string>();
+        if (_cfg.CardOrder != null)
+        {
+            foreach (string raw in _cfg.CardOrder)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string key = raw.Trim().ToLowerInvariant();
+                if (Array.IndexOf(DefaultCardOrder, key) >= 0 && !normalized.Contains(key)) normalized.Add(key);
+            }
+        }
+        foreach (string key in DefaultCardOrder)
+            if (!normalized.Contains(key)) normalized.Add(key);
+        _cardOrder.Clear();
+        _cardOrder.AddRange(normalized);
+        _cfg.CardOrder = new List<string>(_cardOrder);
+    }
+
+    private void ApplyCardOrderUi()
+    {
+        NormalizeCardOrder();
+        int row = 0;
+        int fanBodyRow = -1;
+        foreach (string key in _cardOrder)
+        {
+            if (key == "fan")
+            {
+                Grid.SetRow(FanHeader, row);
+                Grid.SetRow(ScrollFans, row + 1);
+                Grid.SetRow(TxtNoFan, row + 1);
+                fanBodyRow = row + 1;
+                row += 2;
+            }
+            else
+            {
+                var el = CardElementFor(key);
+                if (el != null) Grid.SetRow(el, row);
+                row++;
+            }
+        }
+        for (int i = 0; i <= 12 && i < MainPanel.RowDefinitions.Count; i++)
+            MainPanel.RowDefinitions[i].Height = i == fanBodyRow ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+    }
+
+    private void CommitCardOrder()
+    {
+        _cfg.CardOrder = new List<string>(_cardOrder);
+        _save();
+        ApplyCardOrderUi();
+        ScheduleReposition();
+    }
+
+    private void MoveCardBy(string key, int direction)
+    {
+        int idx = _cardOrder.IndexOf(key);
+        if (idx < 0) return;
+        int target = -1;
+        if (direction < 0)
+        {
+            for (int i = idx - 1; i >= 0; i--)
+                if (IsCardVisibleInOrder(_cardOrder[i])) { target = i; break; }
+        }
+        else
+        {
+            for (int i = idx + 1; i < _cardOrder.Count; i++)
+                if (IsCardVisibleInOrder(_cardOrder[i])) { target = i; break; }
+        }
+        if (target < 0) return;
+        (_cardOrder[idx], _cardOrder[target]) = (_cardOrder[target], _cardOrder[idx]);
+        CommitCardOrder();
+    }
+
+    private void MoveCardToEdge(string key, bool toTop)
+    {
+        int idx = _cardOrder.IndexOf(key);
+        if (idx < 0) return;
+        if (toTop)
+        {
+            int firstVisible = 0;
+            while (firstVisible < _cardOrder.Count && !IsCardVisibleInOrder(_cardOrder[firstVisible])) firstVisible++;
+            if (firstVisible == idx) return;
+            _cardOrder.RemoveAt(idx);
+            _cardOrder.Insert(0, key);
+        }
+        else
+        {
+            int lastVisible = _cardOrder.Count - 1;
+            while (lastVisible >= 0 && !IsCardVisibleInOrder(_cardOrder[lastVisible])) lastVisible--;
+            if (lastVisible == idx) return;
+            _cardOrder.RemoveAt(idx);
+            _cardOrder.Add(key);
+        }
+        CommitCardOrder();
+    }
+
+    private MenuItem BuildCardMenuItem(string glyph, string text, bool enabled, Action onClick, Brush iconBrush = null)
+    {
+        var header = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        header.Children.Add(new TextBlock
+        {
+            Text = glyph,
+            FontFamily = new FontFamily("Segoe MDL2 Assets"),
+            FontSize = 11.5,
+            Foreground = iconBrush ?? UiPalette.Sub,
+            VerticalAlignment = VerticalAlignment.Center,
+            Width = 18,
+            Margin = new Thickness(0, 0, 7, 0)
+        });
+        header.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
+        var item = new MenuItem
+        {
+            Header = header,
+            Style = (Style)FindResource("CardMenuItem"),
+            IsEnabled = enabled
+        };
+        item.Click += (_, __) => onClick();
+        return item;
+    }
+
     private void Card_RightClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is not FrameworkElement fe || fe.Tag is not string key) return;
         e.Handled = true;
         string menuKey = key;
+        NormalizeCardOrder();
         bool hidden = _hiddenCards.Contains(menuKey);
-        var header = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        header.Children.Add(new TextBlock
-        {
-            Text = hidden ? "\uE890" : "\uED1A",
-            FontFamily = new FontFamily("Segoe MDL2 Assets"),
-            FontSize = 12,
-            Foreground = hidden ? UiPalette.Ok : UiPalette.Sub,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 0)
-        });
-        header.Children.Add(new TextBlock
-        {
-            Text = hidden ? "取消隐藏此卡片" : "隐藏此卡片",
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        var item = new MenuItem
-        {
-            Header = header,
-            Style = (Style)FindResource("CardMenuItem")
-        };
-        item.Click += (_, __) => SetCardHidden(menuKey, !_hiddenCards.Contains(menuKey));
+        var visibleKeys = _cardOrder.Where(IsCardVisibleInOrder).ToList();
+        int pos = visibleKeys.IndexOf(menuKey);
+        bool canUp = pos > 0;
+        bool canDown = pos >= 0 && pos < visibleKeys.Count - 1;
         var menu = new ContextMenu
         {
             Style = (Style)FindResource("CardContextMenu"),
             PlacementTarget = fe,
             Placement = PlacementMode.MousePoint
         };
-        menu.Items.Add(item);
+        menu.Items.Add(BuildCardMenuItem(hidden ? "\uE890" : "\uED1A", hidden ? "取消隐藏此卡片" : "隐藏此卡片", true,
+            () => SetCardHidden(menuKey, !_hiddenCards.Contains(menuKey)), hidden ? UiPalette.Ok : UiPalette.Sub));
+        menu.Items.Add(new Border
+        {
+            Height = 1,
+            Background = UiPalette.Frozen("#2A3A50"),
+            Margin = new Thickness(4, 4, 4, 4)
+        });
+        menu.Items.Add(BuildCardMenuItem("\uE70E", "上移", canUp, () => MoveCardBy(menuKey, -1)));
+        menu.Items.Add(BuildCardMenuItem("\uE70D", "下移", canDown, () => MoveCardBy(menuKey, 1)));
+        menu.Items.Add(BuildCardMenuItem("\uE74A", "置顶", canUp, () => MoveCardToEdge(menuKey, true)));
+        menu.Items.Add(BuildCardMenuItem("\uE74B", "置底", canDown, () => MoveCardToEdge(menuKey, false)));
         if (_cardMenu != null && _cardMenu.IsOpen) _cardMenu.IsOpen = false;
         _cardMenu = menu;
         ClickOutsideDismiss dismiss = null;

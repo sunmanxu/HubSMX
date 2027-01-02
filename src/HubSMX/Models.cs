@@ -134,6 +134,8 @@ public sealed class AppConfig
     public bool ShowHwInfoCard { get; set; } = true;
     /// <summary>主面板中被右键隐藏的卡片 Key 列表（可用顶栏眼睛按钮临时显示后右键取消隐藏）。</summary>
     public List<string> HiddenCards { get; set; } = new();
+    /// <summary>主面板卡片顺序（Key 列表）；为空时使用默认顺序。</summary>
+    public List<string> CardOrder { get; set; } = new();
     /// <summary>外设低电量托盘提醒（≤20%）；默认关闭。</summary>
     public bool LowBatteryAlarm { get; set; } = false;
     /// <summary>风扇曲线防抖保护（3℃回差 + 2s 响应 + 缓启动）；默认开启。</summary>
