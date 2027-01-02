@@ -71,7 +71,7 @@ public sealed class TaskbarStrip : Form
     private bool _hasColorKey;
 
     // 绘制数据（两行：上排 CPU，下排 GPU，后面依次是利用率/电压、内存、读写、网速）
-    private string _cpuTempText = "--", _cpuPowerText = "--W", _upText = "0B", _downText = "0B", _readText = "0B", _writeText = "0B", _tagText = "";
+    private string _cpuTempText = "--", _cpuPowerText = "--W", _upText = "0B", _downText = "0B", _todayUpText = "--", _todayDownText = "--", _readText = "0B", _writeText = "0B", _tagText = "";
     private string _gpuTempText = "--", _gpuPowerText = "--W", _totalPowerText = "--W";
     private string _memPhysText = "--/--G", _memCommitText = "--/--G";
     private string _cpuAvText = "--% --V", _gpuAvText = "--% --V";
@@ -573,6 +573,10 @@ public sealed class TaskbarStrip : Form
             string write = RateFormat.Compact(s.DiskWriteBps ?? 0);
             if (up != _upText) { _upText = up; changed = true; }
             if (down != _downText) { _downText = down; changed = true; }
+            string todayUp = s.TodayNetUpBytes.HasValue ? RateFormat.CompactBytes(s.TodayNetUpBytes.Value) : "--";
+            string todayDown = s.TodayNetDownBytes.HasValue ? RateFormat.CompactBytes(s.TodayNetDownBytes.Value) : "--";
+            if (todayUp != _todayUpText) { _todayUpText = todayUp; changed = true; }
+            if (todayDown != _todayDownText) { _todayDownText = todayDown; changed = true; }
             if (read != _readText) { _readText = read; changed = true; }
             if (write != _writeText) { _writeText = write; changed = true; }
 
@@ -705,18 +709,10 @@ public sealed class TaskbarStrip : Form
         bool memOn = TaskbarItems.IsOn(_cfg, "memory");
         bool diskOn = TaskbarItems.IsOn(_cfg, "disk");
         bool netOn = TaskbarItems.IsOn(_cfg, "net");
+        bool todayOn = TaskbarItems.IsOn(_cfg, "net_today");
         bool chartOn = TaskbarItems.IsOn(_cfg, "power_chart");
         bool hrOn = TaskbarItems.IsOn(_cfg, "band_hr");
         var extras = EnabledExtras();
-
-        bool allExistingOn = tpOn && avOn && memOn && diskOn && netOn && chartOn && hrOn && extras.Count == 0;
-        if (allExistingOn)
-        {
-            _cachedCompactDip = CompactWidth;
-            _cachedFullDip = DesiredFullWidth;
-            _widthSig = sig;
-            return (_cachedFullDip, _cachedCompactDip);
-        }
 
         double content;
         using (var bmp = new Bitmap(1, 1))
@@ -734,6 +730,7 @@ public sealed class TaskbarStrip : Form
             float labelW = Math.Max(Measure(g, "C", fLabel), Measure(g, "G", fLabel));
             float colonW = Measure(g, ":", fLabel);
             float diskLabelW = Math.Max(Measure(g, "读", fDiskLabel), Measure(g, "写", fDiskLabel));
+            float todayLabelW = Math.Max(Measure(g, "今日↑", fDiskLabel), Measure(g, "今日↓", fDiskLabel));
             float arrowW = Math.Max(Measure(g, "↑", fLabel), Measure(g, "↓", fLabel));
             float heartLabelW = Measure(g, "♥ 心率", fLabel);
             float sampleHrW = Math.Max(heartLabelW, Measure(g, "188", fVal) + 2 + Measure(g, "BPM", fUnit));
@@ -745,6 +742,7 @@ public sealed class TaskbarStrip : Form
             if (memOn) { if (!first) x += 8; x += sampleMemW; first = false; }
             if (diskOn) { if (!first) x += 8; x += diskLabelW + 3 + sampleRateW; first = false; }
             if (netOn) { if (!first) x += 8; x += arrowW + 3 + sampleRateW; first = false; }
+            if (todayOn) { if (!first) x += 8; x += todayLabelW + 3 + sampleRateW; first = false; }
             if (extras.Count > 0)
             {
                 if (!first) x += 8;
@@ -850,6 +848,7 @@ public sealed class TaskbarStrip : Form
         bool memOn = TaskbarItems.IsOn(_cfg, "memory");
         bool diskOn = TaskbarItems.IsOn(_cfg, "disk");
         bool netOn = TaskbarItems.IsOn(_cfg, "net");
+        bool todayOn = TaskbarItems.IsOn(_cfg, "net_today");
         bool chartOn = TaskbarItems.IsOn(_cfg, "power_chart") && _mode == 2;
         bool hrOn = TaskbarItems.IsOn(_cfg, "band_hr");
         var extrasOn = EnabledExtras();
@@ -883,6 +882,7 @@ public sealed class TaskbarStrip : Form
         float labelW = Math.Max(Measure(g, "C", fLabel), Measure(g, "G", fLabel));
         float colonW = Measure(g, ":", fLabel);
         float diskLabelW = Math.Max(Measure(g, "读", fDiskLabel), Measure(g, "写", fDiskLabel));
+        float todayLabelW = Math.Max(Measure(g, "今日↑", fDiskLabel), Measure(g, "今日↓", fDiskLabel));
         float arrowW = Math.Max(Measure(g, "↑", fLabel), Measure(g, "↓", fLabel));
         float heartLabelW = Measure(g, "♥ 心率", fLabel);
         float sampleHrW = Math.Max(heartLabelW, Measure(g, "188", fVal) + 2 * s + Measure(g, "BPM", fUnit));
@@ -901,7 +901,7 @@ public sealed class TaskbarStrip : Form
             }
         }
 
-        float col1X = 0, colonX = 0, tempX = 0, powerX = 0, col2X = 0, col3X = 0, col4X = 0, diskRateX = 0, col5X = 0, netRateX = 0, hrX = 0;
+        float col1X = 0, colonX = 0, tempX = 0, powerX = 0, col2X = 0, col3X = 0, col4X = 0, diskRateX = 0, col5X = 0, netRateX = 0, col6X = 0, todayRateX = 0, hrX = 0;
         if (tpOn)
         {
             col1X = x;
@@ -947,6 +947,15 @@ public sealed class TaskbarStrip : Form
             col5X = x;
             netRateX = x + arrowW + 3 * s;
             prevEnd = netRateX + sampleRateW;
+            x = prevEnd;
+            first = false;
+        }
+        if (todayOn)
+        {
+            StartGroup();
+            col6X = x;
+            todayRateX = x + todayLabelW + 3 * s;
+            prevEnd = todayRateX + sampleRateW;
             x = prevEnd;
             first = false;
         }
@@ -1021,6 +1030,15 @@ public sealed class TaskbarStrip : Form
             "读", Hex("#B48CFF"), _readText, "↑", Hex("#B48CFF"), _upText);
         DrawRow(row2Top, "G", Hex("#3DDC97"), _gpuTempText, _gpuColor, _gpuPowerText,
             "写", Hex("#FFB454"), _writeText, "↓", Hex("#3DDC97"), _downText);
+
+        // 今日累计上传/下载总量（字节）：上行今日上传，下行今日下载
+        if (todayOn)
+        {
+            DrawText(g, "今日↑", fDiskLabel, Hex("#B48CFF"), col6X, row1Top, rowH);
+            DrawText(g, _todayUpText, fVal, _netColor, todayRateX, row1Top, rowH);
+            DrawText(g, "今日↓", fDiskLabel, Hex("#3DDC97"), col6X, row2Top, rowH);
+            DrawText(g, _todayDownText, fVal, _netColor, todayRateX, row2Top, rowH);
+        }
 
         // CPU / GPU 利用率与电压列（紧跟在温度/功率后面，同字号）
         if (avOn)

@@ -77,6 +77,17 @@ public static class RateFormat
     /// <summary>面板/说明用的速率带 /s。</summary>
     public static string PerSec(double bps) => Compact(bps) + "/s";
 
+    /// <summary>累计字节量（今日上传/下载总量）：B / K / M / G / T，不带 /s。</summary>
+    public static string CompactBytes(ulong bytes)
+    {
+        double v = bytes;
+        if (v < 1024) return $"{v:0}B";
+        if (v < 1048576) return $"{v / 1024.0:0.#}K";
+        if (v < 1073741824) return $"{v / 1048576.0:0.#}M";
+        if (v < 1099511627776) return $"{v / 1073741824.0:0.#}G";
+        return $"{v / 1099511627776.0:0.#}T";
+    }
+
     public static string Axis(double bps) => Compact(bps);
 }
 

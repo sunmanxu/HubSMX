@@ -4031,6 +4031,7 @@ private static string FanTabLabel(ChannelView v)
         string W(double? v) => v.HasValue ? $"{v.Value:0}W" : "--W";
         string L(double? v) => v.HasValue ? $"{Math.Clamp(v.Value, 0, 100):0}%" : "--%";
         string V(double? v) => v.HasValue ? $"{v.Value:0.00}V" : "--V";
+        string Daily(ulong? b) => b.HasValue ? RateFormat.CompactBytes(b.Value) : "--";
         string Mem(double? used, double? total)
         {
             if (!used.HasValue || !total.HasValue || total.Value <= 0) return "--/--G";
@@ -4050,6 +4051,8 @@ private static string FanTabLabel(ChannelView v)
                 return $"读 {RateFormat.Compact(s.DiskReadBps ?? 0)} / 写 {RateFormat.Compact(s.DiskWriteBps ?? 0)}";
             case "net":
                 return $"↑ {RateFormat.Compact(s.NetUpBps ?? 0)} / ↓ {RateFormat.Compact(s.NetDownBps ?? 0)}";
+            case "net_today":
+                return $"今日↑ {Daily(s.TodayNetUpBytes)} / 今日↓ {Daily(s.TodayNetDownBytes)}";
             case "power_chart":
                 int cpuW = s.CpuPower.HasValue ? (int)Math.Round(s.CpuPower.Value, MidpointRounding.AwayFromZero) : 0;
                 int gpuW = s.GpuPower.HasValue ? (int)Math.Round(s.GpuPower.Value, MidpointRounding.AwayFromZero) : 0;

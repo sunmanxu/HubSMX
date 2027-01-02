@@ -81,6 +81,9 @@ public sealed class SensorSnapshot
     public double? DiskMaxTemp;
     public double? NetUpBps;
     public double? NetDownBps;
+    /// <summary>今日累计上传/下载字节数（本地日期零点起，基于活动网卡计数器差分）。</summary>
+    public ulong? TodayNetUpBytes;
+    public ulong? TodayNetDownBytes;
     /// <summary>蓝牙手环实时心率（BPM），来自标准 BLE 心率广播。</summary>
     public int? HeartRate;
     public string HeartRateDevice;
@@ -2328,6 +2331,15 @@ public sealed class FanService : IDisposable
             if (hasUp) snap.NetUpBps = Math.Max(0, up);
             if (hasDown) snap.NetDownBps = Math.Max(0, down);
         }
+        try
+        {
+            if (DailyNetTracker.Sample(out ulong dayUp, out ulong dayDown))
+            {
+                snap.TodayNetUpBytes = dayUp;
+                snap.TodayNetDownBytes = dayDown;
+            }
+        }
+        catch { }
 
         // 进程采样较耗资源（需枚举全部进程并读取句柄），约 2 秒一次即可
         if (_procSampleAt == DateTime.MinValue || (now - _procSampleAt).TotalSeconds >= 1.8)
@@ -2802,6 +2814,8 @@ public sealed class FanService : IDisposable
                 memCommitLimitGB = s.MemCommitLimitGB,
                 netUpBps = s.NetUpBps,
                 netDownBps = s.NetDownBps,
+                netTodayUpBytes = s.TodayNetUpBytes ?? 0,
+                netTodayDownBytes = s.TodayNetDownBytes ?? 0,
                 heartRate = s.HeartRate,
                 heartRateDevice = s.HeartRateDevice,
                 heartRateStatus = s.HeartRateStatus,
